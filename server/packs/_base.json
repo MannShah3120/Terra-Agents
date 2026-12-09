@@ -1,0 +1,20 @@
+{
+  "id": "_base",
+  "abstract": true,
+  "label": "Base product",
+  "fields": [
+    { "key": "brand", "label": "Brand / make", "type": "string", "required": true, "hint": "Read from logos, badges or labels when visible." },
+    { "key": "model", "label": "Model", "type": "string", "required": true, "hint": "Model name or number. Prefer text visible on the product over visual guessing." },
+    { "key": "color", "label": "Colour", "type": "string", "required": false, "hint": "Main colour as a buyer would describe it." },
+    { "key": "year", "label": "Year of manufacture / purchase", "type": "number", "required": false, "question": "Which year was it made or bought?", "hint": "Only if shown on a plate, label or document. Otherwise found=false." },
+    { "key": "accessories_included", "label": "Accessories included", "type": "string_list", "required": false, "hint": "Things visibly part of the sale: charger, box, remote, spare key, cover, etc." },
+    { "key": "defects_noted", "label": "Visible defects", "type": "string_list", "required": false, "hint": "Scratches, dents, stains, cracks, rust, tears. Short phrases." }
+  ],
+  "photo_checklist": [],
+  "condition_rubric": "excellent = like new, no visible wear. good = light cosmetic wear only. fair = noticeable wear or minor damage but fully usable. poor = heavy wear, significant damage or parts clearly broken. unknown = photos do not allow a judgement.",
+  "listing": {
+    "tone": "Clear, honest and friendly. No hype, no invented claims.",
+    "title_format": "{brand} {model} - {key selling points}",
+    "must_mention": ["condition", "key specs", "what is included"]
+  }
+}

@@ -1,0 +1,32 @@
+services:
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    # Reads ANTHROPIC_API_KEY (and optional MODEL_* / MOCK_LLM overrides) from server/.env.
+    env_file:
+      - path: ./server/.env
+        required: false
+    environment:
+      # Set MOCK_LLM=1 in your shell to run with fake data and no API calls.
+      MOCK_LLM: ${MOCK_LLM:-0}
+    volumes:
+      - terra-data:/data
+    # No published port: only the web container talks to the API.
+    expose:
+      - "3001"
+
+  web:
+    build:
+      context: .
+      dockerfile: client/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-8080}:80"
+
+volumes:
+  terra-data:

@@ -1,0 +1,17 @@
+{
+  "id": "other",
+  "extends": "_base",
+  "label": "Other item",
+  "description": "Fallback for anything that does not fit another category.",
+  "classify_hint": "Use only when no other category fits.",
+  "fields": [
+    { "key": "item_type", "label": "What it is", "type": "string", "required": true },
+    { "key": "material", "label": "Material", "type": "string", "required": false },
+    { "key": "dimensions", "label": "Dimensions", "type": "string", "required": false, "unit": "cm", "question": "What are the dimensions?", "hint": "Only if measured or labelled." },
+    { "key": "quantity", "label": "Quantity in the sale", "type": "number", "required": false }
+  ],
+  "photo_checklist": [
+    { "shot": "front", "label": "Main photo", "required": true },
+    { "shot": "detail", "label": "Close-up", "required": false }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "id": "vehicle",
+  "abstract": true,
+  "extends": "_base",
+  "label": "Vehicle (abstract)",
+  "fields": [
+    { "key": "year", "label": "Year of manufacture", "type": "number", "required": true, "seller_required": true, "question": "Which year was it manufactured?", "hint": "Only from a plate, label or document. Otherwise found=false." },
+    { "key": "odometer_km", "label": "Odometer reading", "type": "number", "unit": "km", "required": true, "seller_required": true, "from": ["dashboard_odometer"], "question": "What does the odometer currently show (km)?", "hint": "Read the digits from the instrument cluster photo. Digits only. If the display is in miles, convert to km and say so in evidence." },
+    { "key": "fuel_type", "label": "Fuel type", "type": "enum", "options": ["petrol", "diesel", "cng", "electric", "hybrid", "lpg"], "option_labels": { "cng": "CNG", "lpg": "LPG" }, "required": true, "seller_required": true, "question": "What fuel does it run on?" },
+    { "key": "owner_count", "label": "Number of owners", "type": "number", "required": false, "question": "How many owners has it had?", "hint": "Only from documents or seller notes. Never guess from photos." },
+    { "key": "registration_state", "label": "Registered in (state / region)", "type": "string", "required": false, "hint": "Only from the number plate prefix or a document. Never infer it from the seller city or notes." },
+    { "key": "registration_number", "label": "Registration number", "type": "string", "required": true, "seller_required": true, "private": true, "from": ["label_or_plate", "document"], "hint": "Number plate text exactly as shown." },
+    { "key": "insurance_valid_till", "label": "Insurance valid till", "type": "string", "required": false, "private": false, "from": ["document"], "question": "Until when is the insurance valid?" },
+    { "key": "tyre_condition", "label": "Tyre condition", "type": "enum", "options": ["new", "good", "worn", "needs_replacement"], "required": false, "from": ["wheels_tyres"] },
+    { "key": "modifications", "label": "Modifications", "type": "string_list", "required": false, "hint": "Aftermarket parts: alloys, stickers, exhaust, body kit, etc." }
+  ],
+  "photo_checklist": [
+    { "shot": "dashboard_odometer", "label": "Odometer / instrument cluster (ignition on)", "required": true },
+    { "shot": "wheels_tyres", "label": "Tyres / wheels", "required": false },
+    { "shot": "document", "label": "Registration certificate (RC) or insurance", "required": false },
+    { "shot": "damage_closeup", "label": "Close-up of any damage", "required": false }
+  ],
+  "condition_rubric": "excellent = looks showroom fresh, paint/upholstery unmarked. good = minor scratches or wear consistent with age. fair = visible dents, scratches, faded paint or worn interior but roadworthy. poor = major body damage, rust, broken parts. unknown = not enough photos. Weigh body panels, paint, glass, lights, tyres and interior wear.",
+  "pricing": { "depreciation_per_year": 0.08, "per_10k_km": 0.015 },
+  "listing": {
+    "tone": "Straightforward private-seller tone. Lead with the facts buyers filter by.",
+    "title_format": "{year} {brand} {model} {variant} - {odometer_km} km - {fuel_type}",
+    "must_mention": ["odometer", "fuel", "owner count if known", "condition", "any visible damage", "modifications"]
+  }
+}

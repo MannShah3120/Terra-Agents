@@ -1,0 +1,185 @@
+import fs from "node:fs";
+import path from "node:path";
+import { config } from "../config.js";
+import { getPack } from "../packs.js";
+import { parsePrice } from "../pricing.js";
+import { sellerFields } from "../sellerDetails.js";
+import * as store from "../store.js";
+
+/**
+ * Product packs: everything the sales agent knows about ONE business, supplied as data.
+ *
+ *   server/product_packs/<id>.json
+ *     business, persona, greeting, policies, faqs, qualifying_questions, listing_defaults, products[]
+ *
+ * The agent code has no product knowledge of its own, so a new business or a new catalogue is a new JSON file.
+ * (Not to be confused with the category packs in server/packs, which describe how to read photos of an item.)
+ * A pack with "include_listings": true also sells every confirmed listing made with the photo flow.
+ */
+
+const raw = new Map();
+
+export function loadProductPacks(dir = config.productPacksDir) {
+  raw.clear();
+  if (!fs.existsSync(dir)) return [];
+  for (const file of fs.readdirSync(dir)) {
+    if (!file.endsWith(".json")) continue;
+    const pack = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
+    validate(pack, file);
+    raw.set(pack.id, pack);
+  }
+  return listProductPacks();
+}
+
+export function listProductPacks() {
+  return [...raw.values()].map((p) => ({
+    id: p.id,
+    label: p.label ?? p.business.name,
+    business: p.business.name,
+    products: p.products?.length ?? 0,
+    include_listings: !!p.include_listings,
+    sample: !!p.sample,
+  }));
+}
+
+function validate(p, file) {
+  const fail = (msg) => {
+    throw new Error(`Product pack ${file}: ${msg}`);
+  };
+  if (!/^[a-z0-9][a-z0-9_-]*$/i.test(p.id ?? "")) fail("needs an id (letters, digits, - or _)");
+  if (!p.business?.name) fail("business.name is required");
+  if (!Array.isArray(p.products)) fail("products must be an array");
+  const seen = new Set();
+  for (const x of p.products) {
+    if (!x.id || !x.name) fail("every product needs an id and a name");
+    if (seen.has(x.id)) fail(`duplicate product id "${x.id}"`);
+    seen.add(x.id);
+    if (!(Number(x.price) > 0)) fail(`product ${x.id} needs a price above 0`);
+    if (x.negotiable && x.min_price === undefined && x.max_discount_pct === undefined) fail(`product ${x.id} is negotiable, so it needs min_price or max_discount_pct`);
+    if (x.min_price !== undefined && !(Number(x.min_price) > 0 && Number(x.min_price) <= Number(x.price))) fail(`product ${x.id}: min_price must be above 0 and not above price`);
+    if (x.max_discount_pct !== undefined && !(x.max_discount_pct >= 0 && x.max_discount_pct < 100)) fail(`product ${x.id}: max_discount_pct must be 0-99`);
+    if (x.status && !["available", "reserved", "sold"].includes(x.status)) fail(`product ${x.id}: status must be available, reserved or sold`);
+  }
+  for (const q of p.qualifying_questions ?? []) if (!/^[a-z][a-z0-9_]*$/.test(q.key ?? "") || !q.ask) fail("each qualifying question needs a snake_case key and an ask");
+}
+
+const floorOf = (x) => {
+  const price = Number(x.price);
+  if (!x.negotiable) return price;
+  if (x.min_price !== undefined) return Number(x.min_price);
+  return Math.round(price * (1 - x.max_discount_pct / 100));
+};
+
+/** The shape the agent works with. `floor` is private: it must never reach a prompt or an API response. */
+function normalise(x, source) {
+  return {
+    id: String(x.id),
+    name: x.name,
+    category: x.category ?? "",
+    brand: x.brand ?? "",
+    price: Number(x.price),
+    negotiable: !!x.negotiable,
+    floor: floorOf(x),
+    status: x.status ?? "available",
+    condition: x.condition ?? "",
+    summary: x.summary ?? "",
+    highlights: x.highlights ?? [],
+    drawbacks: x.drawbacks ?? [],
+    specs: x.specs ?? {},
+    tags: x.tags ?? [],
+    location: x.location ?? "",
+    images: x.images ?? [],
+    source,
+  };
+}
+
+/** A confirmed listing from the photo flow, as a product. Private fields (e.g. number plate) are left out. */
+export function listingToProduct(l, defaults = {}) {
+  const asked = parsePrice(l.listing?.asking_price);
+  const price = asked ?? l.pricing?.tiers?.recommended_listing ?? null;
+  if (!price) return null;
+
+  const specs = {};
+  for (const f of Object.values(l.product?.fields ?? {})) {
+    if (!f.found || f.private || f.value === null || f.value === "") continue;
+    specs[f.label] = Array.isArray(f.value) ? f.value.join(", ") : `${f.value}${f.unit ? " " + f.unit : ""}`;
+  }
+  const pct = defaults.max_discount_pct ?? 0;
+  return normalise(
+    {
+      id: `L-${l.id.slice(0, 8)}`,
+      name: l.listing?.title ?? l.category?.product_summary ?? "Item",
+      category: l.category?.label ?? "",
+      brand: l.product?.attributes?.brand ?? "",
+      price,
+      negotiable: pct > 0,
+      max_discount_pct: pct,
+      condition: l.condition?.grade && l.condition.grade !== "unknown" ? `${l.condition.grade}${l.condition.summary ? " - " + l.condition.summary : ""}` : "",
+      summary: l.listing?.description ?? "",
+      highlights: l.listing?.highlights ?? [],
+      drawbacks: (l.condition?.issues ?? []).map((i) => `${i.type} (${i.location})`),
+      specs,
+      tags: l.listing?.keywords ?? [],
+      location: l.listing?.city ?? "",
+      images: l.images?.[0] ? [`/api/listings/${l.id}/images/${l.images[0].file}`] : [],
+    },
+    "listing",
+  );
+}
+
+function confirmedListings() {
+  const out = [];
+  for (const s of store.list()) {
+    if (s.status !== "ready" || !s.category) continue;
+    const l = store.get(s.id);
+    const needsConfirm = sellerFields(getPack(l.category.id)).length > 0; // vehicles: the seller must have confirmed the compulsory details
+    if (needsConfirm && l.details_confirmed !== true) continue;
+    out.push(l);
+  }
+  return out;
+}
+
+/** The pack ready for the agent: static products plus (optionally) the confirmed listings. */
+export function getProductPack(id) {
+  const p = raw.get(id);
+  if (!p) return null;
+  const products = p.products.map((x) => normalise(x, "pack"));
+  if (p.include_listings) {
+    const have = new Set(products.map((x) => x.id));
+    for (const l of confirmedListings()) {
+      const x = listingToProduct(l, p.listing_defaults);
+      if (x && !have.has(x.id)) products.push(x);
+    }
+  }
+  return {
+    id: p.id,
+    label: p.label ?? p.business.name,
+    business: p.business,
+    persona: { name: "Riya", role: "sales advisor", ...(p.persona ?? {}) },
+    greeting: p.greeting ?? null,
+    policies: p.policies ?? {},
+    faqs: p.faqs ?? [],
+    qualifying_questions: p.qualifying_questions ?? [],
+    handoff: p.handoff ?? {},
+    products,
+  };
+}
+
+export function openingMessage(pack) {
+  return pack.greeting ?? `Hi! I'm ${pack.persona.name} from ${pack.business.name}. Tell me what you're looking for and I'll help you find the right one.`;
+}
+
+/** What the customer's screen is allowed to know about a product (no floor price). */
+export function productCard(x, agreedPrice = null) {
+  return {
+    id: x.id,
+    name: x.name,
+    category: x.category,
+    price: x.price,
+    agreed_price: agreedPrice,
+    status: x.status,
+    condition: x.condition,
+    highlights: x.highlights.slice(0, 3),
+    image: x.images[0] ?? null,
+  };
+}

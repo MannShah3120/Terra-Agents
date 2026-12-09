@@ -1,0 +1,27 @@
+{
+  "id": "car",
+  "extends": "vehicle",
+  "label": "Car",
+  "description": "Cars, SUVs, vans and light four-wheelers.",
+  "classify_hint": "Four-wheeled passenger or light commercial vehicles: hatchbacks, sedans, SUVs, MPVs, vans, pickups.",
+  "fields": [
+    { "key": "variant", "label": "Variant / trim", "type": "string", "required": false, "hint": "Badge text on the boot lid or dashboard, e.g. VXi, ZX, Sportz. Not visible = found=false." },
+    { "key": "body_type", "label": "Body type", "type": "enum", "options": ["hatchback", "sedan", "suv", "muv_mpv", "coupe", "convertible", "van", "pickup", "wagon"], "required": true },
+    { "key": "transmission", "label": "Transmission", "type": "enum", "options": ["manual", "automatic", "amt", "cvt", "dct"], "option_labels": { "amt": "AMT", "cvt": "CVT", "dct": "DCT" }, "required": true, "seller_required": true, "from": ["interior"], "hint": "Look at the gear selector in interior photos." },
+    { "key": "seats", "label": "Seating capacity", "type": "number", "required": false },
+    { "key": "sunroof", "label": "Sunroof", "type": "boolean", "required": false, "from": ["interior", "top"] },
+    { "key": "infotainment", "label": "Touchscreen infotainment", "type": "boolean", "required": false, "from": ["interior"] }
+  ],
+  "photo_checklist": [
+    { "shot": "front_three_quarter", "label": "Front 3/4 view", "required": true },
+    { "shot": "rear_three_quarter", "label": "Rear 3/4 view", "required": true },
+    { "shot": "left_side", "label": "Left side", "required": true },
+    { "shot": "right_side", "label": "Right side", "required": true },
+    { "shot": "interior", "label": "Interior / front seats and gear selector", "required": true },
+    { "shot": "engine", "label": "Engine bay", "required": false }
+  ],
+  "pricing": { "per_10k_km": 0.012 },
+  "listing": {
+    "title_format": "{year} {brand} {model} {variant} - {odometer_km} km - {fuel_type} - {transmission}"
+  }
+}

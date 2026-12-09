@@ -1,0 +1,34 @@
+{
+  "id": "electronics",
+  "extends": "_base",
+  "label": "Electronics",
+  "description": "Phones, laptops, tablets, TVs, cameras, audio gear, consoles, small appliances.",
+  "classify_hint": "Consumer electronics and powered gadgets. Includes appliances such as washing machines or ACs.",
+  "fields": [
+    { "key": "device_type", "label": "Device type", "type": "string", "required": true, "hint": "smartphone, laptop, tablet, television, camera, headphones, console, refrigerator..." },
+    { "key": "storage", "label": "Storage", "type": "string", "required": false, "from": ["label_or_plate", "screen_on", "document"], "question": "How much storage does it have?" },
+    { "key": "ram", "label": "RAM", "type": "string", "required": false, "from": ["screen_on", "label_or_plate"] },
+    { "key": "screen_size", "label": "Screen size", "type": "string", "required": false, "unit": "inch" },
+    { "key": "screen_condition", "label": "Screen condition", "type": "enum", "options": ["flawless", "minor_scratches", "visible_scratches", "cracked", "dead_pixels_or_burn_in"], "required": false, "from": ["screen_on"] },
+    { "key": "battery_health", "label": "Battery health", "type": "string", "required": false, "from": ["screen_on"], "question": "What is the battery health (%)?", "hint": "Only if a settings screen shows it." },
+    { "key": "power_on_state", "label": "Shown powered on", "type": "boolean", "required": false, "from": ["screen_on"] },
+    { "key": "serial_or_imei", "label": "Serial number / IMEI", "type": "string", "required": false, "private": true, "from": ["label_or_plate", "screen_on"], "hint": "Exactly as printed." },
+    { "key": "warranty_status", "label": "Warranty", "type": "string", "required": false, "question": "Is any warranty left? Until when?" },
+    { "key": "original_box_and_bill", "label": "Box and bill available", "type": "boolean", "required": false, "from": ["accessories", "document"] }
+  ],
+  "photo_checklist": [
+    { "shot": "front", "label": "Front (screen off)", "required": true },
+    { "shot": "screen_on", "label": "Screen on (home screen or settings / About page)", "required": true },
+    { "shot": "rear", "label": "Back panel", "required": false },
+    { "shot": "ports_and_sides", "label": "Ports and edges", "required": false },
+    { "shot": "accessories", "label": "Charger, box and accessories", "required": false },
+    { "shot": "label_or_plate", "label": "Model / serial sticker", "required": false }
+  ],
+  "condition_rubric": "excellent = looks new, flawless screen and body. good = light cosmetic wear, screen clean. fair = visible scratches or dents, fully working. poor = cracked screen/body, signs of damage or repair. unknown = cannot assess.",
+  "pricing": { "depreciation_per_year": 0.15, "asking_discount": 0.08 },
+  "listing": {
+    "tone": "Concise and spec-driven. Buyers scan for model, storage, condition, warranty, what is in the box.",
+    "title_format": "{brand} {model} {storage} - {color} - {condition}",
+    "must_mention": ["exact model", "storage / RAM", "screen and body condition", "battery if known", "box / charger / bill", "warranty"]
+  }
+}

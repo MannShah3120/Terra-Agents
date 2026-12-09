@@ -1,0 +1,24 @@
+{
+  "name": "terra-agent-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "dev:mock": "cross-env MOCK_LLM=1 node --watch src/index.js",
+    "start": "node src/index.js",
+    "test": "node --test test/pipeline.test.js test/llm.test.js test/market.test.js test/pricing.test.js test/provider.test.js test/sales.test.js"
+  },
+  "dependencies": {
+    "ajv": "^8.20.0",
+    "axios": "^1.22.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.6.1",
+    "express": "^4.21.0",
+    "multer": "^1.4.5-lts.1",
+    "playwright": "^1.65.2",
+    "sharp": "^0.33.5"
+  },
+  "devDependencies": {
+    "cross-env": "^7.0.3"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "id": "furniture",
+  "extends": "_base",
+  "label": "Furniture",
+  "description": "Sofas, beds, tables, chairs, wardrobes, shelves, desks and similar household furniture.",
+  "classify_hint": "Household and office furniture. Not decor items, appliances or electronics.",
+  "fields": [
+    { "key": "furniture_type", "label": "Type of furniture", "type": "string", "required": true, "hint": "e.g. 3-seater sofa, queen bed, dining table, office chair, wardrobe." },
+    { "key": "material", "label": "Material", "type": "string", "required": true, "hint": "Solid wood, engineered wood, metal, fabric, leather, glass... State only what is evident." },
+    { "key": "style", "label": "Style", "type": "string", "required": false, "hint": "Modern, classic, rustic, minimalist, etc." },
+    { "key": "dimensions", "label": "Dimensions (L x W x H)", "type": "string", "required": true, "unit": "cm", "question": "What are the dimensions (length x width x height, cm)?", "hint": "Only if a measurement or label is visible. Never estimate from the picture." },
+    { "key": "seating_capacity", "label": "Seating capacity", "type": "number", "required": false },
+    { "key": "upholstery", "label": "Upholstery / finish", "type": "string", "required": false },
+    { "key": "wear_signs", "label": "Signs of wear", "type": "string_list", "required": false, "hint": "Fading, sagging, stains, scratches, loose joints." },
+    { "key": "assembly", "label": "Assembly", "type": "enum", "options": ["assembled", "flat_pack_dismantled", "needs_dismantling"], "required": false, "question": "Is it assembled, or will it be dismantled for pickup?" }
+  ],
+  "photo_checklist": [
+    { "shot": "front", "label": "Front view (whole piece)", "required": true },
+    { "shot": "left_side", "label": "Side view", "required": false },
+    { "shot": "detail", "label": "Close-up of material / finish", "required": false },
+    { "shot": "damage_closeup", "label": "Close-up of any damage or wear", "required": false },
+    { "shot": "label_or_plate", "label": "Brand label or tag", "required": false }
+  ],
+  "condition_rubric": "excellent = like new. good = light use, no structural issues, finish intact. fair = visible wear, scratches, stains or mild sagging but fully functional. poor = structural damage, broken parts, heavy staining. unknown = cannot tell.",
+  "pricing": { "depreciation_per_year": 0.05, "asking_discount": 0.1 },
+  "listing": {
+    "tone": "Warm and practical. Mention pickup practicalities (size, dismantling) when known.",
+    "title_format": "{brand} {furniture_type} - {material} - {color}",
+    "must_mention": ["dimensions if known", "material", "condition", "wear signs", "pickup / assembly"]
+  }
+}

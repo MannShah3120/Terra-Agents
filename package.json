@@ -1,0 +1,15 @@
+{
+  "name": "terra-agent",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AI selling agent - step 1: image upload, product understanding, structured extraction, listing draft",
+  "workspaces": ["server", "client"],
+  "scripts": {
+    "dev": "concurrently -n server,client -c blue,green \"npm run dev -w server\" \"npm run dev -w client\"",
+    "dev:mock": "concurrently -n server,client -c blue,green \"npm run dev:mock -w server\" \"npm run dev -w client\"",
+    "test": "npm test -w server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.0"
+  }
+}

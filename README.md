@@ -1,4 +1,4 @@
-# Terra Agent - step 1: photos in, structured listing out
+# Terra Agent - photos in, structured listing out, then a sales chat agent that sells it
 
 Upload photos of any item. The app identifies the product type, reads the details that
 category needs (odometer, model, condition, damage...), flags what is missing, writes a listing
@@ -108,6 +108,45 @@ Comps are asking prices, so `expected_sale` is `asking_discount` (default 5%) be
 a category without one falls back to comps-only pricing. Result is stored as `pricing` in listing.json and shown in the
 "Pricing" tab. If there are no usable comps it says `insufficient_data` and why, rather than guessing a number.
 
+## Sales chat agent (server/src/sales/)
+
+A chat agent that talks to buyers like a friendly shop executive and sells whatever a **product pack** contains. The agent
+code knows nothing about any product: swap the pack and it sells something else. Open the **Sales chat** tab in the app.
+
+```bash
+npm run dev:mock      # fake replies, to try the UI with no API cost
+npm run dev           # real model (see "LLM provider"); set LLM_PROVIDER=gemini or claude for the best Gujarati / Hindi
+```
+
+**Product pack** = one JSON file in `server/product_packs/` (see `terra-demo.json`, which is sample data):
+`business` (name, hours, address), `persona`, `greeting`, `policies` and `faqs` (free text: payment, warranty, delivery...),
+`qualifying_questions` (what to learn from the buyer; `required` ones are asked first, like the seller's compulsory
+details), and `products[]` (id, name, price, `negotiable` + `min_price` or `max_discount_pct`, `status`, condition, highlights,
+honest `drawbacks`, `specs`, `tags`, `images`). A pack with `"include_listings": true` also sells every confirmed listing
+made by the photo flow (private fields such as the number plate are left out). Packs are validated at start-up.
+
+**Language.** The customer chooses: English, Hindi, Gujarati, Hinglish or Gujlish (Hindi / Gujarati in English letters),
+in English, Gujarati or Devanagari script. The script is read from the characters in code; the reply is checked against it
+and against real Gujarati / Hindi words for Hinglish / Gujlish, with one corrective retry. A short message like "ok" keeps
+the language so far, and the customer can ask to switch at any time.
+
+**What the model decides and what code decides.** The model writes the words. Code owns what must be right:
+- *Prices*: the customer's offer is read in code ("4.8 lakh", "૪ લાખ", "५० हजार") and `negotiation.js` returns a binding
+  decision: accept, or counter in steps ending at the floor. The floor is never put in a prompt or an API response, and a
+  reply that quotes a price not in the data is retried, then replaced by "let me confirm with the team" + hand-off.
+- *Phone number*: read from the message with a regex, not by the model.
+- *Which products it can talk about*: only the pack's products (a relevant shortlist for large catalogues). Facts not in the
+  pack get "I'll confirm with the team" (`handoff` flag), never a guess.
+- *Honesty*: it sounds human but does not claim to be one; if sincerely asked it says it is the business's virtual assistant.
+
+API: `GET /api/product-packs`, `POST /api/chat {pack_id}` (returns the opening line), `POST /api/chat/:id/messages {message}`,
+`GET /api/chat/:id`, `GET /api/chats` (conversations with lead name / phone / visit time / hand-off). Chats are saved as
+JSON in `data/chats/` (the `terra-data` volume in Docker). Customer messages are limited to 1000 characters.
+
+Known limits: no login or rate limiting yet (anyone who can reach the API can chat and list conversations); one agent
+persona per pack; text only; leads are stored, not yet pushed to WhatsApp / CRM; not tested with a human Gujarati reviewer
+beyond the sample conversations, so have a native speaker review the tone before launch.
+
 ## Category packs (server/packs/*.json)
 
 The "product data file". Each pack lists the fields to extract, the photo checklist, a condition
@@ -128,4 +167,4 @@ confidence, source, evidence, source photos per field), `product.attributes` (fl
 - Odometer tampering and hidden damage cannot be detected from photos. Low-confidence values are
   flagged for the seller to confirm.
 - Prices are derived from asking prices on public listing pages, not from completed sales or a price database. Only two-wheelers (BikeWale) and cars (CarWale) have a source so far. Variant/trim is not matched. Rupees only.
-- No auth, no database, no publishing yet - those are the next steps.
+- No auth, no database, no publishing yet - those are the next steps. (The sales chat has the same limits; see its section.)

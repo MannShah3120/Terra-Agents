@@ -1,0 +1,24 @@
+{
+  "id": "two_wheeler",
+  "extends": "vehicle",
+  "label": "Two-wheeler",
+  "description": "Motorcycles, scooters, mopeds and electric two-wheelers.",
+  "classify_hint": "Motorcycles, scooters, mopeds, e-bikes with a motor. Not bicycles.",
+  "fields": [
+    { "key": "vehicle_type", "label": "Type", "type": "enum", "options": ["motorcycle", "scooter", "moped", "electric_scooter", "electric_motorcycle"], "required": true, "seller_required": true },
+    { "key": "engine_cc", "label": "Engine capacity", "type": "number", "unit": "cc", "required": false, "from": ["label_or_plate", "detail"], "question": "What is the engine capacity (cc)?", "hint": "From side-panel badges (e.g. 150, 350). Not visible = found=false." },
+    { "key": "starter_type", "label": "Starter", "type": "enum", "options": ["kick", "electric", "both"], "required": false },
+    { "key": "brake_type", "label": "Brakes", "type": "enum", "options": ["drum", "disc_front", "disc_both"], "required": false, "from": ["wheels_tyres"] }
+  ],
+  "photo_checklist": [
+    { "shot": "left_side", "label": "Left side (full vehicle)", "required": true },
+    { "shot": "right_side", "label": "Right side (full vehicle)", "required": true },
+    { "shot": "front", "label": "Front (headlight and handlebar)", "required": false },
+    { "shot": "rear", "label": "Rear (tail light and number plate)", "required": false },
+    { "shot": "engine", "label": "Engine / exhaust", "required": false }
+  ],
+  "pricing": { "depreciation_per_year": 0.09, "per_10k_km": 0.03 },
+  "listing": {
+    "title_format": "{year} {brand} {model} - {odometer_km} km - {owner_count} owner"
+  }
+}
