@@ -45,12 +45,13 @@ export async function save(id, listing) {
   const title = listing.listing?.title ?? listing.category?.product_summary ?? null;
   await transaction(async (db) => {
     await db.query(
-      `INSERT INTO listings (id, status, stage, category_id, category_label, title, city, asking_price, seller_notes, details_confirmed, error, data, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13::timestamptz, now()))
+      `INSERT INTO listings (id, status, stage, category_id, category_label, title, city, asking_price, seller_notes, details_confirmed, error, sale_price, floor_price, data, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, COALESCE($15::timestamptz, now()))
        ON CONFLICT (id) DO UPDATE SET
          status = EXCLUDED.status, stage = EXCLUDED.stage, category_id = EXCLUDED.category_id, category_label = EXCLUDED.category_label,
          title = EXCLUDED.title, city = EXCLUDED.city, asking_price = EXCLUDED.asking_price, seller_notes = EXCLUDED.seller_notes,
-         details_confirmed = EXCLUDED.details_confirmed, error = EXCLUDED.error, data = EXCLUDED.data, updated_at = now()`,
+         details_confirmed = EXCLUDED.details_confirmed, error = EXCLUDED.error,
+         sale_price = EXCLUDED.sale_price, floor_price = EXCLUDED.floor_price, data = EXCLUDED.data, updated_at = now()`,
       [
         id,
         listing.status ?? "processing",
@@ -63,6 +64,8 @@ export async function save(id, listing) {
         listing.seller_input?.notes || null,
         listing.details_confirmed === true,
         listing.error ?? null,
+        listing.sale?.asking_price ?? null,
+        listing.sale?.floor_price ?? null,
         JSON.stringify(listing),
         listing.created_at ?? null,
       ],

@@ -12,9 +12,11 @@ export const api = {
   imageUrl: (id, file) => `/api/listings/${id}/images/${file}`,
   confirmDetails: (id, details) =>
     fetch(`/api/listings/${id}/details`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ details }) }).then(json),
+  setSalePrice: (id, body) =>
+    fetch(`/api/listings/${id}/sale-price`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(json),
   productPacks: () => fetch("/api/product-packs").then(json),
   chats: () => fetch("/api/chats").then(json),
-  chatStart: (pack_id) => fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pack_id }) }).then(json),
+  chatStart: (pack_id, listing_id) => fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pack_id, ...(listing_id ? { listing_id } : {}) }) }).then(json),
   chatGet: (id) => fetch(`/api/chat/${id}`).then(json),
   chatSend: (id, message) => fetch(`/api/chat/${id}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message }) }).then(json),
   create: (formData) => fetch("/api/listings", { method: "POST", body: formData }).then(json),

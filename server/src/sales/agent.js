@@ -75,17 +75,12 @@ export function createSalesAgent({ call = callJson } = {}) {
     if (amounts.length && focused && focused.status === "available") {
       const offer = amounts.find((a) => plausibleOffer(focused, a));
       if (offer) {
-        const d = negotiate(focused, offer, state.rounds[focused.id] ?? 0);
+        const round = state.rounds[focused.id] ?? 0;
+        const d = negotiate(focused, offer, round, { agreed: state.agreed[focused.id] ?? null });
         decisionPrice = d.price;
-        if (d.action === "accept") {
-          state.agreed[focused.id] = d.price;
-          decision = `The customer offered ${price(offer)} for "${focused.name}" and it is ACCEPTED at ${price(d.price)}. Confirm the deal warmly at that price and move to the next step (visit / test ride / contact details). Do not quote any other price.`;
-        } else if (d.action === "counter") {
-          state.rounds[focused.id] = (state.rounds[focused.id] ?? 0) + 1;
-          decision = `The customer offered ${price(offer)} for "${focused.name}" (listed at ${price(focused.price)}). You cannot accept that. Counter at ${price(d.price)}${d.final ? ` and say that is the best you can do` : ""}. Be polite, explain the value briefly, and quote no other price. Do not call the listed price "fixed" or "final" - you are offering a better price.`;
-        } else {
-          decision = `The customer asked for a lower price on "${focused.name}", but the price is fixed at ${price(d.price)}. Say so kindly, point to the value, and quote no other price.`;
-        }
+        if (d.action === "accept") state.agreed[focused.id] = d.price;
+        if (d.action === "stand" || d.action === "counter") state.rounds[focused.id] = round + 1;
+        decision = negotiationNote(d, { offer, product: focused });
       }
     } else if (amounts.length && !focused) {
       const budget = amounts.find((a) => a >= 5000);
@@ -108,7 +103,7 @@ export function createSalesAgent({ call = callJson } = {}) {
     // --- generate, then check what code can check -------------------------------------------------------------
     let out = await run();
     let reply = out.data.reply.trim();
-    const problems = () => checkReply({ reply, data: out.data, script, hint, state, allowedAmounts });
+    const problems = () => checkReply({ reply, data: out.data, script, hint, state, allowedAmounts, negotiating: !!focused?.negotiable });
 
     let found = problems();
     if (found.length) {
@@ -188,7 +183,7 @@ function allowedPrices({ pack, products, message, decisionPrice }) {
   return [...set];
 }
 
-function checkReply({ reply, data, script, hint, state, allowedAmounts }) {
+function checkReply({ reply, data, script, hint, state, allowedAmounts, negotiating = false }) {
   const found = [];
   if (!reply) found.push({ code: "empty", fatal: true, note: "Your last reply was empty. Reply to the customer." });
 
@@ -206,7 +201,40 @@ function checkReply({ reply, data, script, hint, state, allowedAmounts }) {
   if (stray.length) {
     found.push({ code: "price", fatal: true, note: `You quoted ${stray.map(price).join(", ")}, which is not in the data or the negotiation decision. Quote only prices that appear in DATA (or the decision). If you do not have the price, say you will confirm it with the team.` });
   }
+
+  // How much room the seller has is theirs to know. A percentage in a reply about a negotiable product is a discount figure.
+  if (negotiating && PERCENT.test(reply)) {
+    found.push({ code: "percent", fatal: true, note: "Your reply mentioned a percentage. Never mention percentages or how much discount there is; talk about the value of the item and, only when the NEGOTIATION DECISION gives one, the price in rupees." });
+  }
   return found;
+}
+
+const PERCENT = /\d\s*%|\bper\s?cent|\bpercent|प्रतिशत|ટકા|फ़ीसदी|फीसदी/iu;
+
+/**
+ * The binding instruction for this turn when the customer has named a price. The agent is told what to do, never why the
+ * seller can or cannot go lower: it does not know the floor and must not hint at how much room there is.
+ */
+function negotiationNote(d, { offer, product }) {
+  const name = `"${product.name}"`;
+  const listed = price(product.price);
+  const never = "Never mention a percentage, a minimum, 'room', a limit, or how much discount there could be.";
+  switch (d.action) {
+    case "accept":
+      return `The customer offered ${price(offer)} for ${name} and it is ACCEPTED at ${price(d.price)}. Confirm the deal warmly at that price and move to the next step (visit / test ride / contact details). Do not quote any other price. Do not say what the price used to be or how far off the offer was. ${never}`;
+    case "stand":
+      return `The customer offered ${price(offer)} for ${name}, listed at ${listed}. Do NOT lower the price yet and do not offer any other number. Acknowledge the offer kindly, then give one or two real reasons the item is worth the listed price, taken only from DATA (condition, highlights, history, what is included), in terms of what matters to this customer. End by inviting them to see it or telling you what matters most to them. Do not call the price "fixed" or "final", and do not say a lower price is or is not possible. ${never} Do not be pushy: one gentle point, not a speech.`;
+    case "counter":
+      if (d.repeat) return `The customer is still asking for less than ${price(d.price)} for ${name}. You have already told them ${price(d.price)} is the best you can do, so do not change it and do not repeat the sales pitch. Say kindly that you understand, that ${price(d.price)} is as far as you can go, and leave the door open: they are welcome to see the item first, or to come back if they change their mind. Do not push. ${never}`;
+      if (d.final) return `The customer offered ${price(offer)} for ${name} (listed at ${listed}). You cannot accept that. The very best you can do is ${price(d.price)}: say so warmly, once, as the lowest you can go, and give a short reason it is a fair price (from DATA only). Then suggest seeing the item or holding it for them. Quote no other price. ${never}`;
+      return `The customer offered ${price(offer)} for ${name} (listed at ${listed}). You cannot accept that, but you can meet them part of the way: ${price(d.price)}. Present it as something you are doing for them, not as a routine discount, add one brief reason the item is worth it (from DATA only), and ask whether that works for them. Quote no other price. Do not call the listed price "fixed" or "final". ${never}`;
+    case "lowball":
+      return `The customer offered ${price(offer)} for ${name}, which is far below what this item is worth, so it is not something you can work with. Stay at ${price(d.price)}. Say so politely without any judgement, mention in a sentence what makes it good value (from DATA only), and ask what budget they have in mind or whether another item would suit them better. Quote no other price. ${never}`;
+    case "settled":
+      return `A price of ${price(d.price)} for ${name} was already agreed in this chat, and the customer now offers ${price(offer)}. Politely stay with the agreed ${price(d.price)} and move to the next step. Quote no other price. ${never}`;
+    default:
+      return `The customer asked for a lower price on ${name}, but the price is fixed at ${price(d.price)}. Say so kindly, point to the value, and quote no other price.`;
+  }
 }
 
 /** `callJson` with the model's own mistakes surfaced as a thrown, user-presentable error. */

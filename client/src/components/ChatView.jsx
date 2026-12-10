@@ -6,7 +6,7 @@ const SCRIPT = { latin: "English letters", gujarati: "ગુજરાતી", de
 const rupees = (n) => `₹${Number(n).toLocaleString("en-IN")}`;
 
 /** Customer-facing chat with the sales agent, plus the business's list of conversations. */
-export default function ChatView() {
+export default function ChatView({ listing = null }) {
   const [packs, setPacks] = useState([]);
   const [packId, setPackId] = useState("");
   const [chat, setChat] = useState(null); // { id, persona, messages: [{role, content, products?}], meta }
@@ -31,10 +31,21 @@ export default function ChatView() {
     end.current?.scrollIntoView({ behavior: "smooth" });
   }, [chat?.messages.length, busy]);
 
-  async function begin(pack = packId) {
+  // Opened from a listing ("Try the buyer chat"): start a chat about that upload, in a pack that sells uploads.
+  const startedFor = useRef(null);
+  useEffect(() => {
+    if (!listing || !packs.length || startedFor.current === listing.nonce) return;
+    startedFor.current = listing.nonce;
+    const pack = packs.find((p) => p.include_listings);
+    if (!pack) return setError("No product pack sells uploaded listings. Set \"include_listings\": true in a pack under server/product_packs.");
+    setPackId(pack.id);
+    begin(pack.id, listing.id);
+  }, [listing, packs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function begin(pack = packId, listingId = null) {
     setError("");
     try {
-      const s = await api.chatStart(pack);
+      const s = await api.chatStart(pack, listingId);
       setChat({ id: s.session_id, persona: s.persona, business: s.business, messages: [{ role: "assistant", content: s.opening }], meta: null });
       refreshChats();
     } catch (e) {

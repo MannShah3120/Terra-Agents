@@ -29,6 +29,8 @@ export const config = {
     fullCatalogMax: 8, // catalogues up to this size are shown to the model whole
     shortlistSize: 6, // otherwise the best matches for the conversation
     maxTokens: 1500,
+    // How far below the asking price the agent may go for an uploaded listing when the seller did not set a lowest price.
+    defaultDiscountPct: Math.min(50, num(process.env.LISTING_DEFAULT_DISCOUNT_PCT, 10)),
   },
 
   // Skip real LLM calls and return schema-shaped fake data (UI / plumbing tests).

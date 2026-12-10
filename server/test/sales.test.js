@@ -9,7 +9,8 @@ const { tmp, teardown } = await import("./dbEnv.js");
 
 const lang = await import("../src/sales/language.js");
 const { findAmounts, findAmount, findPhone } = await import("../src/sales/amount.js");
-const { negotiate, plausibleOffer, tidyUp } = await import("../src/sales/negotiation.js");
+const { negotiate, plausibleOffer, tidyUp, ladderPrice } = await import("../src/sales/negotiation.js");
+const { validateSalePrice, effectiveFloor, suggestedAsking } = await import("../src/salePrice.js");
 const { loadProductPacks, getProductPack, listingToProduct, productCard } = await import("../src/sales/catalog.js");
 const { shortlist, namedProducts, overview } = await import("../src/sales/search.js");
 const { createSalesAgent, missingQuestions } = await import("../src/sales/agent.js");
@@ -101,18 +102,61 @@ test("Indian mobile numbers are read from a message", () => {
 
 // ---- negotiation -----------------------------------------------------------------------------------------------
 
-test("negotiation concedes in steps, never below the floor, and accepts any offer at or above it", () => {
+test("negotiation does not drop the price at the first ask: it stands, then concedes step by step, never below the floor", () => {
   const p = { price: 515000, floor: 490000, negotiable: true };
-  assert.deepEqual(negotiate(p, 480000, 0), { action: "counter", price: 505000, final: false });
-  assert.deepEqual(negotiate(p, 480000, 1), { action: "counter", price: 498000, final: false });
-  assert.deepEqual(negotiate(p, 480000, 2), { action: "counter", price: 490000, final: true });
-  assert.deepEqual(negotiate(p, 480000, 9), { action: "counter", price: 490000, final: true });
-  assert.deepEqual(negotiate(p, 495000, 0), { action: "accept", price: 495000, final: true });
+  // round 1: nothing moves, the agent makes the case for the price (even for an offer that is above the floor)
+  assert.deepEqual(negotiate(p, 480000, 0), { action: "stand", price: 515000, final: false });
+  assert.deepEqual(negotiate(p, 495000, 0), { action: "stand", price: 515000, final: false }, "an offer above the floor is not taken at once");
+  // then the ladder, ending at the floor
+  assert.deepEqual(negotiate(p, 480000, 1), { action: "counter", price: 505000, final: false, repeat: false });
+  assert.deepEqual(negotiate(p, 480000, 2), { action: "counter", price: 497000, final: false, repeat: false });
+  assert.deepEqual(negotiate(p, 480000, 3), { action: "counter", price: 490000, final: true, repeat: false });
+  assert.deepEqual(negotiate(p, 480000, 9), { action: "counter", price: 490000, final: true, repeat: true }, "once the best price was said, it is only repeated");
+  // an offer that reaches the price of the current round is accepted at the offer, never above it
+  assert.deepEqual(negotiate(p, 506000, 1), { action: "accept", price: 506000, final: true });
+  assert.deepEqual(negotiate(p, 491000, 3), { action: "accept", price: 491000, final: true });
   assert.deepEqual(negotiate(p, 600000, 0), { action: "accept", price: 515000, final: true }, "never charge more than the list price");
+  // a far-too-low offer is not a negotiation: the price stays and the round does not advance
+  assert.deepEqual(negotiate(p, 300000, 0), { action: "lowball", price: 515000, final: false });
+  assert.equal(negotiate(p, 300000, 2).action, "lowball");
+  // a settled price stays settled
+  assert.deepEqual(negotiate(p, 480000, 2, { agreed: 495000 }), { action: "settled", price: 495000, final: true });
+  assert.deepEqual(negotiate(p, 500000, 2, { agreed: 495000 }), { action: "accept", price: 495000, final: true });
   assert.deepEqual(negotiate({ price: 1120000, floor: 1120000, negotiable: false }, 1000000), { action: "hold", price: 1120000, final: true });
-  for (const round of [0, 1, 2, 3]) assert.ok(negotiate(p, 100000, round).price >= p.floor);
+  for (const round of [0, 1, 2, 3, 4]) assert.ok(negotiate(p, 100000, round).price >= p.floor && negotiate(p, 480000, round).price >= p.floor);
+  assert.equal(ladderPrice(p, 0), 515000);
   assert.ok(tidyUp(497500) >= 497500);
   assert.ok(plausibleOffer(p, 480000) && !plausibleOffer(p, 5000) && !plausibleOffer(p, 9000000));
+});
+
+// ---- the seller's price: asking price + optional lowest price ----------------------------------------------------------
+
+test("the seller's price: asking price is required, the lowest price is optional and can be an amount or a percentage", () => {
+  const ok = (raw) => validateSalePrice(raw);
+  assert.equal(ok({ asking_price: "4.5 lakh" }).sale.asking_price, 450000);
+  assert.equal(ok({ asking_price: 450000 }).sale.floor_price, null, "no lowest price: the default maximum discount applies");
+  const byAmount = ok({ asking_price: 450000, floor_mode: "value", floor: "4,20,000" }).sale;
+  assert.deepEqual([byAmount.floor_price, byAmount.floor_input], [420000, { mode: "value", value: 420000 }]);
+  const byPct = ok({ asking_price: 450000, floor_mode: "percent", floor: "8" }).sale;
+  assert.deepEqual([byPct.floor_price, byPct.floor_input], [414000, { mode: "percent", value: 8 }]);
+  assert.equal(ok({ asking_price: 450000, floor_mode: "percent", floor: "0" }).sale.floor_price, 450000, "0% = the price is fixed");
+  assert.equal(ok({ asking_price: 450000, floor: "   " }).sale.floor_price, null);
+
+  assert.ok(ok({ asking_price: "" }).errors.length && ok({ asking_price: "abc" }).errors.length && ok(null).errors.length);
+  assert.match(ok({ asking_price: 450000, floor_mode: "value", floor: 460000 }).errors[0], /cannot be above the asking price/);
+  assert.match(ok({ asking_price: 450000, floor_mode: "value", floor: 100000 }).errors[0], /less than half/);
+  assert.match(ok({ asking_price: 450000, floor_mode: "percent", floor: "80" }).errors[0], /between 0 and 50/);
+  assert.match(ok({ asking_price: 450000, floor_mode: "percent", floor: "x" }).errors[0], /between 0 and 50/);
+  assert.match(ok({ asking_price: 450000, floor_mode: "value", floor: "cheap" }).errors[0], /amount in rupees/);
+
+  assert.equal(effectiveFloor(450000, { floor_price: 420000 }), 420000);
+  assert.equal(effectiveFloor(450000, null), 405000, "default: at most 10% below the asking price");
+  assert.equal(effectiveFloor(450000, {}), 405000);
+  assert.equal(effectiveFloor(450000, { floor_price: 500000 }), 450000, "a floor can never be above the asking price");
+  assert.equal(suggestedAsking({ pricing: { tiers: { recommended_listing: 480000 } } }), 480000, "pre-filled from the recommendation");
+  assert.equal(suggestedAsking({ seller_input: { asking_price: "4.9 lakh" }, pricing: { tiers: { recommended_listing: 480000 } } }), 490000);
+  assert.equal(suggestedAsking({ sale: { asking_price: 470000 }, seller_input: { asking_price: "4.9 lakh" } }), 470000);
+  assert.equal(suggestedAsking({}), null);
 });
 
 // ---- product packs ---------------------------------------------------------------------------------------------------
@@ -165,6 +209,17 @@ test("a confirmed listing becomes a product without its private fields", () => {
   const p = listingToProduct(l, { max_discount_pct: 3 });
   assert.equal(p.price, 490000);
   assert.equal(p.floor, Math.round(490000 * 0.97));
+  assert.equal(listingToProduct(l).floor, Math.round(490000 * 0.9), "no lowest price and no pack setting: at most 10% below the asking price");
+
+  // the price the seller set after the photos were read wins over the upload-time price and the recommendation
+  const set = (sale) => listingToProduct({ ...l, pricing: { tiers: { recommended_listing: 470000 } }, sale });
+  const mine = set({ asking_price: 460000, floor_price: 430000 });
+  assert.deepEqual([mine.price, mine.floor, mine.negotiable], [460000, 430000, true]);
+  assert.equal(set({ asking_price: 460000, floor_price: null }).floor, 414000, "no lowest price set: the default cap applies");
+  const fixed = set({ asking_price: 460000, floor_price: 460000 });
+  assert.deepEqual([fixed.floor, fixed.negotiable], [460000, false], "lowest price = asking price: not negotiable");
+  assert.equal(listingToProduct({ ...l, listing: { ...l.listing, asking_price: null }, pricing: { tiers: { recommended_listing: 470000 } } }).price, 470000, "falls back to the recommendation");
+  assert.equal(JSON.stringify(productCard(mine)).includes("430000"), false);
   assert.equal(p.specs["Odometer reading"], "42000 km");
   assert.ok(!JSON.stringify(p).includes("GJ01AB1234"), "number plate must not reach the agent");
   assert.deepEqual(p.drawbacks, ["scratch (rear bumper)"]);
@@ -275,30 +330,90 @@ test("Gujlish in English letters stays in English letters, and the language stic
   assert.match(calls[1].system, /Gujlish/, "'ok' has no language of its own, so the previous one is kept");
 });
 
-test("a customer's offer is decided in code, the floor never reaches the prompt, and the quoted price is the decision", async () => {
+test("a customer's offer is decided in code: value first, then step by step; the floor never reaches the prompt", async () => {
   const { call, calls } = scripted(
     turnData({ reply: "The Swift VXi is ₹5,15,000, a lovely first-owner car.", mentioned_product_ids: ["CAR-101"], stage: "recommending" }),
-    turnData({ reply: "I can do ₹5,05,000 for you.", mentioned_product_ids: ["CAR-101"], stage: "negotiating" }),
-    turnData({ reply: "My best is ₹4,98,000.", mentioned_product_ids: ["CAR-101"], stage: "negotiating" }),
-    turnData({ reply: "Deal at ₹4,95,000, shall we book a visit?", mentioned_product_ids: ["CAR-101"], stage: "closing" }),
+    turnData({ reply: "It is a first-owner car with full service history, worth every rupee of ₹5,15,000. Would you like to see it?", mentioned_product_ids: ["CAR-101"], stage: "negotiating" }),
+    turnData({ reply: "I can stretch to ₹5,05,000 for you.", mentioned_product_ids: ["CAR-101"], stage: "negotiating" }),
+    turnData({ reply: "Let me come down to ₹4,97,000.", mentioned_product_ids: ["CAR-101"], stage: "negotiating" }),
+    turnData({ reply: "Deal at ₹4,97,000, shall we book a visit?", mentioned_product_ids: ["CAR-101"], stage: "closing" }),
   );
   const agent = createSalesAgent({ call });
   const { session } = await agent.start("terra-demo");
 
   await agent.respond(session.id, "tell me about the Swift");
+
+  // the first offer: no number moves, the agent is told to make the case for the price
   const r1 = await agent.respond(session.id, "can you do 4.8 lakh?");
-  assert.match(calls[1].system, /NEGOTIATION DECISION \(binding\): .*Counter at ₹5,05,000/);
-  assert.equal(r1.reply, "I can do ₹5,05,000 for you.");
+  assert.match(calls[1].system, /NEGOTIATION DECISION \(binding\): .*Do NOT lower the price yet/);
+  assert.ok(!/Counter at|meet them part of the way/.test(calls[1].system));
+  assert.equal(r1.products[0].agreed_price, null);
 
   await agent.respond(session.id, "still too high, 4.8 lakh is my limit");
-  assert.match(calls[2].system, /Counter at ₹4,98,000/);
+  assert.match(calls[2].system, /meet them part of the way: ₹5,05,000/);
 
-  const r3 = await agent.respond(session.id, "ok 4.95 lakh then");
-  assert.match(calls[3].system, /ACCEPTED at ₹4,95,000/);
-  assert.equal(r3.products[0].agreed_price, 495000);
+  await agent.respond(session.id, "4.8 lakh is all I can do");
+  assert.match(calls[3].system, /part of the way: ₹4,97,000/);
+
+  const r4 = await agent.respond(session.id, "ok 4.97 lakh then");
+  assert.match(calls[4].system, /ACCEPTED at ₹4,97,000/);
+  assert.equal(r4.products[0].agreed_price, 497000);
 
   for (const c of calls) assert.ok(!/490000|4,90,000/.test(c.system), "the floor must never appear in a prompt");
-  assert.ok(!JSON.stringify(r3).includes("490000"));
+  assert.ok(!JSON.stringify(r4).includes("490000"));
+  for (const c of calls) assert.ok(!/price_negotiable/.test(c.system), "nothing in DATA says there is room to negotiate");
+});
+
+test("the best price is said once and then only repeated; a lowball is not a round; a settled price is not reopened", async () => {
+  const { call, calls } = scripted(turnData({ reply: "Sure.", mentioned_product_ids: ["CAR-101"], stage: "negotiating" }));
+  const agent = createSalesAgent({ call });
+  const { session } = await agent.start("terra-demo");
+  const say = (m) => agent.respond(session.id, m);
+
+  await say("swift for 2 lakh?"); // far too low
+  assert.match(calls.at(-1).system, /far below what this item is worth.*Stay at ₹5,15,000/);
+  await say("swift for 4.8 lakh"); // still the first real offer
+  assert.match(calls.at(-1).system, /Do NOT lower the price yet/);
+  await say("4.8 lakh");
+  await say("4.8 lakh");
+  await say("4.8 lakh");
+  assert.match(calls.at(-1).system, /The very best you can do is ₹4,90,000/);
+  await say("4.8 lakh please");
+  assert.match(calls.at(-1).system, /already told them ₹4,90,000 is the best you can do/);
+
+  await say("ok 4.9 lakh");
+  assert.match(calls.at(-1).system, /ACCEPTED at ₹4,90,000/);
+  await say("how about 4.8 lakh");
+  assert.match(calls.at(-1).system, /already agreed in this chat/);
+  assert.match(calls.at(-1).system, /stay with the agreed ₹4,90,000/);
+  // every instruction forbids talking about percentages / room
+  assert.ok(calls.filter((c) => /NEGOTIATION DECISION/.test(c.system)).every((c) => /Never mention a percentage/.test(c.system)));
+});
+
+test("a reply that mentions a percentage while negotiating is rejected (the seller's room stays private)", async () => {
+  const leaky = turnData({ reply: "I can give you 5% off if you like.", mentioned_product_ids: ["CAR-101"] });
+  const clean = turnData({ reply: "It is ₹5,15,000 and well worth it. Would you like to see it?", mentioned_product_ids: ["CAR-101"] });
+
+  const a = scripted(leaky, clean);
+  const agentA = createSalesAgent({ call: a.call });
+  const { session } = await agentA.start("terra-demo");
+  const out = await agentA.respond(session.id, "swift, any discount?");
+  assert.equal(a.calls.length, 2);
+  assert.match(a.calls[1].system, /mentioned a percentage/);
+  assert.equal(out.reply, clean.reply);
+
+  const b = scripted(leaky, leaky);
+  const agentB = createSalesAgent({ call: b.call });
+  const second = await agentB.start("terra-demo");
+  const out2 = await agentB.respond(second.session.id, "swift, any discount?");
+  assert.ok(!/%/.test(out2.reply) && out2.degraded);
+
+  // a product that is not negotiable may talk about percentages (e.g. an EMI rate): the rule only guards negotiable ones
+  const c = scripted(turnData({ reply: "EMI starts at a low rate, around 9% a year.", mentioned_product_ids: ["CAR-103"] }));
+  const agentC = createSalesAgent({ call: c.call });
+  const third = await agentC.start("terra-demo");
+  const out3 = await agentC.respond(third.session.id, "tell me about the Nexon");
+  assert.ok(!out3.degraded);
 });
 
 test("a price the model makes up is caught: one retry, then a safe message and a hand-off", async () => {
@@ -358,7 +473,7 @@ test("an offer made while discussing a different product named in the same messa
   const { session } = await agent.start("terra-demo");
   await agent.respond(session.id, "swift please");
   await agent.respond(session.id, "what about the activa for 59k?");
-  assert.match(calls[1].system, /Counter at|ACCEPTED at/);
+  assert.match(calls[1].system, /Do NOT lower the price yet|part of the way|ACCEPTED at/);
   assert.match(calls[1].system, /Honda Activa/, "the decision is about the Activa");
   assert.ok(!/NEGOTIATION DECISION[^\n]*Swift/.test(calls[1].system));
 });
@@ -443,7 +558,8 @@ test("chats are tracked against the uploaded product they are about: session lin
     const first = await agent.start("with-listings", { listingId });
     assert.equal(first.session.listing_id, listingId);
     assert.deepEqual(first.session.state.focus, [productId]);
-    await agent.respond(first.session.id, "can you do 4.8 lakh?");
+    await agent.respond(first.session.id, "can you do 4.8 lakh?"); // first ask: the price stands
+    await agent.respond(first.session.id, "4.8 lakh is my budget"); // second push: meets it
 
     // Chat 2 starts generically; it gets linked when the reply talks about the upload.
     const second = await agent.start("with-listings");
@@ -451,7 +567,7 @@ test("chats are tracked against the uploaded product they are about: session lin
     await agent.respond(second.session.id, "show me the Swift you have");
 
     const s1 = (await query("SELECT listing_id, message_count, listing_count FROM chat_sessions WHERE id = $1", [first.session.id])).rows[0];
-    assert.deepEqual({ ...s1 }, { listing_id: listingId, message_count: 3, listing_count: 1 });
+    assert.deepEqual({ ...s1 }, { listing_id: listingId, message_count: 5, listing_count: 1 });
     const s2 = (await query("SELECT listing_id, message_count, listing_count FROM chat_sessions WHERE id = $1", [second.session.id])).rows[0];
     assert.deepEqual({ ...s2 }, { listing_id: listingId, message_count: 3, listing_count: 1 });
 
@@ -471,5 +587,79 @@ test("chats are tracked against the uploaded product they are about: session lin
     assert.equal((await store.counts(listingId)).chat_count, 2, "a rejected start leaves no trace");
   } finally {
     loadProductPacks(); // back to the default packs for the other tests
+  }
+});
+
+test("the seller's price is what the chat sells at: the asking price is quoted, the lowest price stays private, no lowest price = the default cap", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const store = await import("../src/store.js");
+  const { query } = await import("../src/db.js");
+
+  const dir = fs.mkdtempSync(path.join(tmp, "packs-"));
+  const base = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../product_packs/terra-demo.json"), "utf8"));
+  delete base.listing_defaults; // so the built-in default (10%) applies
+  fs.writeFileSync(path.join(dir, "with-listings.json"), JSON.stringify({ ...base, id: "with-listings", include_listings: true }));
+  loadProductPacks(dir);
+
+  const upload = async (sale) => {
+    const id = randomUUID();
+    await store.createJob(id);
+    await store.save(id, {
+      id,
+      status: "ready",
+      stage: "done",
+      created_at: new Date().toISOString(),
+      details_confirmed: true,
+      seller_input: { city: "Surat", asking_price: null, notes: "", category_hint: null },
+      category: { id: "car", label: "Car" },
+      images: [],
+      listing: { title: "2018 Honda City", description: "Well kept", highlights: ["One owner"], keywords: [], asking_price: null, city: "Surat" },
+      pricing: { tiers: { recommended_listing: 520000 } },
+      product: { attributes: {}, fields: {} },
+      condition: { grade: "good", summary: "", issues: [] },
+      ...(sale ? { sale } : {}),
+    });
+    return id;
+  };
+
+  try {
+    const withFloor = await upload({ asking_price: 500000, floor_price: 470000, floor_input: { mode: "percent", value: 6 } });
+    const noFloor = await upload({ asking_price: 500000, floor_price: null, floor_input: null });
+    const unset = await upload(null);
+
+    // the numbers are mirrored into columns
+    const cols = async (id) => (await query("SELECT sale_price, floor_price FROM listings WHERE id = $1", [id])).rows[0];
+    assert.deepEqual({ ...(await cols(withFloor)) }, { sale_price: 500000, floor_price: 470000 });
+    assert.deepEqual({ ...(await cols(noFloor)) }, { sale_price: 500000, floor_price: null });
+    assert.deepEqual({ ...(await cols(unset)) }, { sale_price: null, floor_price: null });
+
+    const pack = await getProductPack("with-listings");
+    const prod = (id) => pack.products.find((p) => p.listing_id === id);
+    assert.deepEqual([prod(withFloor).price, prod(withFloor).floor], [500000, 470000], "the seller's own lowest price");
+    assert.deepEqual([prod(noFloor).price, prod(noFloor).floor], [500000, 450000], "no lowest price: at most 10% below the asking price");
+    assert.deepEqual([prod(unset).price, prod(unset).floor], [520000, 468000], "nothing set yet: the market recommendation, default cap");
+
+    // a full conversation about the listing with the seller's floor: it is never in a prompt or a response
+    const { call, calls } = scripted(turnData({ reply: "Sure.", mentioned_product_ids: [prod(withFloor).id], stage: "negotiating" }));
+    const agent = createSalesAgent({ call });
+    const { session } = await agent.start("with-listings", { listingId: withFloor });
+    const outputs = [];
+    for (const m of ["tell me about it", "can you do 4.5 lakh?", "4.5 lakh is my limit", "4.5 lakh really", "4.5 lakh no more", "4.5 lakh."]) outputs.push(await agent.respond(session.id, m));
+    assert.match(calls[1].system, /Do NOT lower the price yet/);
+    assert.match(calls[2].system, /part of the way/);
+    assert.match(calls[4].system, /The very best you can do is ₹4,70,000/, "the seller's floor is the final price");
+    for (const c of calls.slice(0, 4)) assert.ok(!/470000|4,70,000/.test(c.system), "the floor appears only once it is the price on offer");
+    for (const o of outputs) assert.ok(!JSON.stringify(o).includes("470000"));
+    assert.ok(outputs.every((o) => o.products.every((p) => p.price === 500000)));
+
+    // an offer above the asking price is accepted at the asking price, not above it
+    const again = scripted(turnData({ reply: "Done at ₹5,00,000.", mentioned_product_ids: [prod(noFloor).id], stage: "closing" }));
+    const agent2 = createSalesAgent({ call: again.call });
+    const second = await agent2.start("with-listings", { listingId: noFloor });
+    const r = await agent2.respond(second.session.id, "I will pay 5.5 lakh");
+    assert.match(again.calls.at(-1).system, /ACCEPTED at ₹5,00,000/);
+    assert.equal(r.products[0].agreed_price, 500000);
+  } finally {
+    loadProductPacks();
   }
 });

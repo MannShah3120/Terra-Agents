@@ -3,6 +3,7 @@ import path from "node:path";
 import { config } from "../config.js";
 import { getPack } from "../packs.js";
 import { parsePrice } from "../pricing.js";
+import { effectiveFloor } from "../salePrice.js";
 import { sellerFields } from "../sellerDetails.js";
 import * as store from "../store.js";
 
@@ -96,16 +97,17 @@ function normalise(x, source) {
 
 /** A confirmed listing from the photo flow, as a product. Private fields (e.g. number plate) are left out. */
 export function listingToProduct(l, defaults = {}) {
-  const asked = parsePrice(l.listing?.asking_price);
-  const price = asked ?? l.pricing?.tiers?.recommended_listing ?? null;
+  // The price the seller set after the photos were read; before that, what they typed at upload, else the market recommendation.
+  const price = l.sale?.asking_price ?? parsePrice(l.listing?.asking_price) ?? l.pricing?.tiers?.recommended_listing ?? null;
   if (!price) return null;
+  // The lowest the chat may go: the seller's own floor, else the default maximum discount (never above the asking price).
+  const floor = effectiveFloor(price, l.sale, defaults.max_discount_pct);
 
   const specs = {};
   for (const f of Object.values(l.product?.fields ?? {})) {
     if (!f.found || f.private || f.value === null || f.value === "") continue;
     specs[f.label] = Array.isArray(f.value) ? f.value.join(", ") : `${f.value}${f.unit ? " " + f.unit : ""}`;
   }
-  const pct = defaults.max_discount_pct ?? 0;
   return normalise(
     {
       id: `L-${l.id.slice(0, 8)}`,
@@ -113,8 +115,8 @@ export function listingToProduct(l, defaults = {}) {
       category: l.category?.label ?? "",
       brand: l.product?.attributes?.brand ?? "",
       price,
-      negotiable: pct > 0,
-      max_discount_pct: pct,
+      negotiable: floor < price,
+      min_price: floor,
       condition: l.condition?.grade && l.condition.grade !== "unknown" ? `${l.condition.grade}${l.condition.summary ? " - " + l.condition.summary : ""}` : "",
       summary: l.listing?.description ?? "",
       highlights: l.listing?.highlights ?? [],

@@ -8,6 +8,7 @@ import { migrate } from "./db.js";
 import { activeModel } from "./llm.js";
 import { getPack, listCategories, loadPacks } from "./packs.js";
 import { startConfirm, runPipeline } from "./pipeline.js";
+import { effectiveFloor, suggestedAsking, validateSalePrice } from "./salePrice.js";
 import { sellerFields, validateSellerDetails } from "./sellerDetails.js";
 import * as store from "./store.js";
 import { salesAgent } from "./sales/agent.js";
@@ -46,6 +47,8 @@ app.get("/api/listings/:id", wrap(async (req, res) => {
   const counts = (await store.counts(l.id)) ?? {};
   const extra = { image_count: counts.image_count ?? 0, chat_count: counts.chat_count ?? 0 };
   if (!l.category) return res.json({ ...l, ...extra }); // still being classified
+  // What the seller is offered to start from in the price form, and what applies when they leave the lowest price empty.
+  extra.sale_defaults = { asking_price: suggestedAsking(l), default_discount_pct: config.sales.defaultDiscountPct };
   // The compulsory fields come from the category pack; they are pre-filled from the photos and the seller confirms or corrects them.
   const seller_fields = sellerFields(getPack(l.category.id));
   res.json({ ...l, ...extra, seller_fields, details_confirmed: seller_fields.length === 0 || l.details_confirmed === true });
@@ -67,6 +70,21 @@ app.put("/api/listings/:id/details", wrap(async (req, res) => {
   const { done } = await startConfirm(l.id, values);
   done.catch((err) => console.error(`[${l.id}] confirm failed:`, err));
   res.status(202).json({ id: l.id });
+}));
+
+// The seller's price for buyers: asking price (pre-filled from the market recommendation) and, optionally, the lowest they
+// would accept (an amount, or a percentage below the asking price). Without it the chat may go at most a default % lower.
+// This is the seller's side of the app; the floor is never returned by /api/chat.
+app.put("/api/listings/:id/sale-price", wrap(async (req, res) => {
+  const l = await store.get(req.params.id);
+  if (!l) return res.status(404).json({ error: "Not found" });
+  if (l.status !== "ready") return res.status(409).json({ error: "This listing is still being processed. Try again in a moment." });
+
+  const { sale, errors } = validateSalePrice(req.body);
+  if (errors.length) return res.status(400).json({ error: errors.join(" "), errors });
+
+  await store.save(l.id, { ...l, sale });
+  res.json({ sale, lowest_price: effectiveFloor(sale.asking_price, sale) });
 }));
 
 app.get("/api/listings/:id/images/:file", wrap(async (req, res) => {

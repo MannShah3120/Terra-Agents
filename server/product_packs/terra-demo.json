@@ -29,8 +29,8 @@
     { "key": "budget", "ask": "What budget are you comfortable with?", "required": true },
     { "key": "usage", "ask": "How will you mainly use it - daily office commute, family trips, work?", "required": false }
   ],
-  "include_listings": false,
-  "listing_defaults": { "max_discount_pct": 3 },
+  "include_listings": true,
+  "listing_defaults": { "max_discount_pct": 10 },
   "products": [
     {
       "id": "CAR-101",

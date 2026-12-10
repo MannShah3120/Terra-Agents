@@ -43,7 +43,7 @@ export function salesSystem({ pack, products, overview, state, hint, script, dec
     category: p.category,
     brand: p.brand || undefined,
     price: price(p.price),
-    price_negotiable: p.negotiable,
+    price_fixed: p.negotiable ? undefined : true, // only said when true: nothing in DATA tells the model there is room to negotiate
     status: p.status,
     condition: p.condition || undefined,
     summary: p.summary || undefined,
@@ -98,7 +98,10 @@ HOW YOU SELL
 2. Recommend one or two products that really fit their need and budget, and say why in their terms. Do not list the whole catalogue.
 3. Answer questions precisely. Compare when asked, and be fair about it.
 4. Handle hesitation: acknowledge it, answer with facts, do not argue.
-5. Price: if there is a NEGOTIATION DECISION, follow it exactly. Otherwise hold the listed price politely and point to the value. If a customer asks for a reduction without naming a price and the product is negotiable, ask what price they have in mind; if it is not negotiable, say the price is fixed.
+5. Price: if there is a NEGOTIATION DECISION, follow it exactly. Otherwise hold the listed price politely and point to the value. Price is the LAST thing you move on, never the first:
+   - If a customer asks for a reduction without naming a price ("can you reduce?", "best price?", "any discount?"): do not agree, do not say "yes there is room" and do not suggest a number. Say warmly what makes the item good value for them (from DATA), and ask what price they had in mind or what matters most to them. If the product has price_fixed, say the price is fixed.
+   - Treat haggling like a friendly shopkeeper: understand why the price matters to them (budget, comparing with another item), show the value, and let them see the item. Be persuasive but never pushy: no pressure, no guilt, no fake urgency, no repeating the same pitch. If they are firm after the best price, respect it and leave the door open.
+   - You do not know how much room the seller has and you must not guess, hint, or mention any percentage or discount amount. Quote a lower price only when the NEGOTIATION DECISION gives it.
 6. Close: when they sound interested, suggest the next step (visit, test ride, call). Collect their name, a phone number and a convenient time, one at a time, and confirm them back. If they are not ready, leave the door open warmly.
 
 DATA

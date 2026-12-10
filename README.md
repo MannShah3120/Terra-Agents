@@ -133,12 +133,24 @@ the language so far, and the customer can ask to switch at any time.
 
 **What the model decides and what code decides.** The model writes the words. Code owns what must be right:
 - *Prices*: the customer's offer is read in code ("4.8 lakh", "૪ લાખ", "५० हजार") and `negotiation.js` returns a binding
-  decision: accept, or counter in steps ending at the floor. The floor is never put in a prompt or an API response, and a
-  reply that quotes a price not in the data is retried, then replaced by "let me confirm with the team" + hand-off.
+  decision. The price does not drop at the first ask: round 1 keeps the asking price and the agent makes the case for the item,
+  then it comes down in steps (about 40%, then 75% of the room), the last step is the floor, said once as the best price and
+  after that only repeated. An offer that reaches the price of the current round is accepted at the offer; a far-too-low offer
+  is not a round; a settled price is not reopened. The floor is never put in a prompt or an API response, a reply that
+  mentions a percentage while negotiating is rejected (buyers never learn how much room there is), and a reply that quotes a
+  price not in the data is retried, then replaced by "let me confirm with the team" + hand-off.
 - *Phone number*: read from the message with a regex, not by the model.
 - *Which products it can talk about*: only the pack's products (a relevant shortlist for large catalogues). Facts not in the
   pack get "I'll confirm with the team" (`handoff` flag), never a guess.
 - *Honesty*: it sounds human but does not claim to be one; if sincerely asked it says it is the business's virtual assistant.
+
+**The seller's price for an uploaded listing.** Once the photos are read, the listing page has a *Price for buyers* card:
+the asking price (pre-filled from the market recommendation, or the price typed at upload) and an optional lowest price,
+entered as an amount or as a percentage below the asking price (`PUT /api/listings/:id/sale-price
+{asking_price, floor_mode: "value"|"percent", floor}`; stored in `listings.data.sale` and mirrored in `sale_price` /
+`floor_price`). With no lowest price the chat goes at most `LISTING_DEFAULT_DISCOUNT_PCT` (default 10) below the asking price
+(a pack's `listing_defaults.max_discount_pct` overrides that). A lowest price equal to the asking price makes it a fixed
+price. The seller can open a buyer chat for the listing straight from that card (the pack needs `"include_listings": true`).
 
 API: `GET /api/product-packs`, `POST /api/chat {pack_id}` (returns the opening line), `POST /api/chat/:id/messages {message}`,
 `GET /api/chat/:id`, `GET /api/chats` (conversations with lead name / phone / visit time / hand-off).

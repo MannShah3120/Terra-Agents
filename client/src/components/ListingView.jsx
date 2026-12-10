@@ -8,7 +8,7 @@ const STAGES = [
   ["writing_listing", "Writing the listing"],
 ];
 
-export default function ListingView({ id, onChanged }) {
+export default function ListingView({ id, onChanged, onChat }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [tab, setTab] = useState("listing");
@@ -81,6 +81,8 @@ export default function ListingView({ id, onChanged }) {
         </div>
       )}
 
+      <SalePrice data={data} onSaved={() => setRound((r) => r + 1)} onChat={onChat} />
+
       <nav className="tabs">
         {tabs.map(([k, label]) => (
           <button key={k} className={tab === k ? "active" : ""} onClick={() => setTab(k)}>
@@ -128,8 +130,8 @@ function ListingTab({ data }) {
   return (
     <div className="card">
       <h3>{l.title}</h3>
-      {(l.asking_price || l.city) && (
-        <p className="muted">{[l.asking_price && `Asking: ${l.asking_price}`, l.city].filter(Boolean).join(" · ")}</p>
+      {(data.sale?.asking_price || l.asking_price || l.city) && (
+        <p className="muted">{[(data.sale?.asking_price || l.asking_price) && `Asking: ${data.sale?.asking_price ? inr(data.sale.asking_price) : l.asking_price}`, l.city].filter(Boolean).join(" · ")}</p>
       )}
       <p className="desc">{l.description}</p>
       <h4>Highlights</h4>
@@ -148,6 +150,86 @@ function ListingTab({ data }) {
         </ul>
       )}
     </div>
+  );
+}
+
+/**
+ * The seller's price for buyers, set once the photos are read: the asking price (pre-filled from the market recommendation) and,
+ * optionally, the lowest price they would accept - an amount or a percentage below the asking price. The chat never tells buyers
+ * the lowest price; without one it goes at most a default percentage below the asking price.
+ */
+function SalePrice({ data, onSaved, onChat }) {
+  const saved = data.sale;
+  const start = saved?.asking_price ?? data.sale_defaults?.asking_price ?? "";
+  const [asking, setAsking] = useState(start ? String(start) : "");
+  const [mode, setMode] = useState(saved?.floor_input?.mode ?? "value");
+  const [floor, setFloor] = useState(saved?.floor_input ? String(saved.floor_input.value) : "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+
+  const defaultPct = data.sale_defaults?.default_discount_pct ?? 10;
+  const recommended = data.pricing?.tiers?.recommended_listing;
+  const askNum = Number(String(asking).replace(/[, ]/g, ""));
+  const floorNum = Number(String(floor).replace(/[,% ]/g, ""));
+  // What the chat will treat as the lowest price, as the seller has typed it so far (a preview only; the server decides).
+  const lowest = !(askNum > 0) ? null : floor.trim() === "" ? Math.round(askNum * (1 - defaultPct / 100)) : mode === "percent" ? Math.round(askNum * (1 - floorNum / 100)) : floorNum;
+  const dirty = !saved || String(saved.asking_price) !== String(asking).replace(/[, ]/g, "") || (saved.floor_input ? `${saved.floor_input.mode}:${saved.floor_input.value}` : "") !== (floor.trim() ? `${mode}:${floorNum}` : "");
+
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    setDone(false);
+    try {
+      await api.setSalePrice(data.id, { asking_price: asking, floor_mode: mode, floor });
+      setDone(true);
+      onSaved();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="card upload sale-price" onSubmit={save}>
+      <h3>
+        Price for buyers {saved ? <span className="pill conf-high">saved</span> : <span className="pill warn">not confirmed yet</span>}
+      </h3>
+      <p className="muted small">
+        The chat quotes the asking price and does not drop it at the first ask. It first talks up the value, then comes down in small steps, and never below your lowest price. Buyers are never told your lowest price or any percentage.
+      </p>
+      <div className="grid2 two">
+        <label>
+          Asking price (₹) <span className="req">*</span>
+          <input value={asking} onChange={(e) => { setAsking(e.target.value); setDone(false); }} required inputMode="numeric" placeholder="e.g. 450000" />
+          {recommended && (
+            <span className="muted small">
+              {!saved && Number(start) === recommended ? `Pre-filled from the market recommendation (${inr(recommended)}). Change it if you like.` : `Market recommendation: ${inr(recommended)}`}
+            </span>
+          )}
+        </label>
+        <label>
+          Lowest price you would accept (optional)
+          <span className="inline">
+            <input value={floor} onChange={(e) => { setFloor(e.target.value); setDone(false); }} inputMode="decimal" placeholder={mode === "percent" ? "e.g. 8" : "e.g. 420000"} />
+            <select value={mode} onChange={(e) => { setMode(e.target.value); setDone(false); }} aria-label="Lowest price as an amount or a percentage">
+              <option value="value">₹ amount</option>
+              <option value="percent">% below asking</option>
+            </select>
+          </span>
+          <span className="muted small">
+            {floor.trim() === "" ? `Leave empty and the chat goes at most ${defaultPct}% below your asking price.` : "Kept private. Use 0% (or the asking price) for a fixed price."}
+          </span>
+        </label>
+      </div>
+      {lowest > 0 && <p className="muted small">The chat will not agree to less than <strong>{inr(lowest)}</strong>.</p>}
+      {error && <div className="alert bad">{error}</div>}
+      <button className="btn primary" disabled={busy || !String(asking).trim() || (!dirty && !!saved)}>{busy ? "Saving…" : saved ? "Update price" : "Save price"}</button>
+      {done && <span className="muted small"> Saved.</span>}
+      {onChat && data.details_confirmed && <button type="button" className="btn" style={{ marginLeft: 8 }} onClick={() => onChat(data.id)}>Try the buyer chat for this listing</button>}
+    </form>
   );
 }
 
