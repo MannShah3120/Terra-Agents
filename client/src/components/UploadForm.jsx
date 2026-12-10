@@ -24,7 +24,7 @@ export default function UploadForm({ onCreated }) {
   useEffect(() => {
     const urls = files.map((f) => URL.createObjectURL(f));
     setPreviews(urls);
-    return () => urls.forEach(URL.revokeObjectURL);
+    return () => urls.forEach((u) => URL.revokeObjectURL(u));
   }, [files]);
 
   function add(list) {

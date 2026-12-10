@@ -9,9 +9,10 @@ draft, and saves everything as JSON.
 ```bash
 npm install
 cp server/.env.example server/.env     # then set FORTIFAI_BEARER_TOKEN
+npm run db:up                          # Postgres on localhost:5432 (docker compose); tables are created on server start
 npm run dev                            # server :3001 + client :5173
 npm run dev:mock                       # same, but fake AI data - no API calls, no cost
-npm test                               # pack + pipeline tests (mock mode)
+TEST_DATABASE_URL=postgres://terra:terra@localhost:5432/terra npm test   # needs Postgres; each test file uses its own throwaway schema
 ```
 
 ## Run with Docker
@@ -21,13 +22,13 @@ cp server/.env.example server/.env     # set FORTIFAI_BEARER_TOKEN (and FORTIFAI
 docker compose up --build              # open http://localhost:8080
 MOCK_LLM=1 docker compose up --build   # fake data, no API calls
 WEB_PORT=9000 docker compose up        # use another port
-docker compose down                    # stop; listings stay in the terra-data volume
-docker compose down -v                 # stop AND delete all stored listings
+docker compose down                    # stop; the database (terra-db) and photos (terra-data) stay in their volumes
+docker compose down -v                 # stop AND delete the database and all uploaded photos
 ```
 
-Two containers: `web` (nginx serving the built React app and proxying `/api`) and `server`
-(the API, not published to the host). Listings and images live in the `terra-data` volume at
-`/data/listings`.
+Three containers: `db` (Postgres 16), `web` (nginx serving the built React app and proxying `/api`) and `server`
+(the API, not published to the host). Listings, chats and photo paths live in Postgres (`terra-db` volume); the photo
+files live in the `terra-data` volume at `/data/uploads`.
 
 ## Pipeline (server/src/pipeline.js)
 
@@ -105,7 +106,7 @@ price itself is arithmetic on those results, so it is repeatable, explainable an
 
 Comps are asking prices, so `expected_sale` is `asking_discount` (default 5%) below them. Parameters live in each pack's
 `pricing` block (`depreciation_per_year`, `per_10k_km`, `asking_discount`, `condition`) and are validated at start-up;
-a category without one falls back to comps-only pricing. Result is stored as `pricing` in listing.json and shown in the
+a category without one falls back to comps-only pricing. Result is stored as `pricing` in the listing record and shown in the
 "Pricing" tab. If there are no usable comps it says `insufficient_data` and why, rather than guessing a number.
 
 ## Sales chat agent (server/src/sales/)
@@ -140,8 +141,10 @@ the language so far, and the customer can ask to switch at any time.
 - *Honesty*: it sounds human but does not claim to be one; if sincerely asked it says it is the business's virtual assistant.
 
 API: `GET /api/product-packs`, `POST /api/chat {pack_id}` (returns the opening line), `POST /api/chat/:id/messages {message}`,
-`GET /api/chat/:id`, `GET /api/chats` (conversations with lead name / phone / visit time / hand-off). Chats are saved as
-JSON in `data/chats/` (the `terra-data` volume in Docker). Customer messages are limited to 1000 characters.
+`GET /api/chat/:id`, `GET /api/chats` (conversations with lead name / phone / visit time / hand-off).
+`POST /api/chat` also takes an optional `listing_id` (an uploaded product from the photo flow, when the pack has
+`include_listings`): the chat is then about that product from the first message. `GET /api/listings/:id/chats` lists the chats
+about one upload. Chats are saved in Postgres (see Database). Customer messages are limited to 1000 characters.
 
 Known limits: no login or rate limiting yet (anyone who can reach the API can chat and list conversations); one agent
 persona per pack; text only; leads are stored, not yet pushed to WhatsApp / CRM; not tested with a human Gujarati reviewer
@@ -154,10 +157,31 @@ rubric and listing style, and can `extends` another pack (`car` -> `vehicle` -> 
 **To add a category, add one JSON file** - no code changes. The extraction JSON schema is
 generated from the pack, so the model can only return the fields you declared.
 
+## Database (Postgres)
+
+Set `DATABASE_URL` (default in `server/.env.example`; docker compose sets it for the server). The server applies the SQL
+files in `server/db/migrations/` on start-up and records them in `schema_migrations`; to change the schema add a new
+numbered file, never edit an applied one. `DB_SCHEMA` (default `public`) keeps everything in its own schema.
+
+| Table | What it holds |
+|---|---|
+| `listings` | One row per upload: status, category, title, city, asking price, `details_confirmed`, **`image_count`** (photos uploaded), **`chat_count`** (chats about it), and `data` (JSONB, the full record below) |
+| `listing_images` | One row per photo: `file_path` (relative to the uploads folder), size, dimensions, classified `shot_type`, `usable`, `note` |
+| `chat_sessions` | One row per chat: **`listing_id`** (the uploaded product it is about), language, script, stage, hand-off, lead name / phone / visit time / budget, `message_count`, **`listing_count`** (uploaded products discussed), `state` (JSONB, what the agent has learned) |
+| `chat_messages` | The transcript, one row per message (`seq`, `role`, `content`, `language`, `script`) |
+| `chat_session_products` | Every product a chat discussed: `product_id`, `listing_id` (set for uploads), `source` (`pack` / `listing`), `mention_count`, `agreed_price` |
+
+`chat_sessions.listing_id` is set when a chat is started for an upload, or to the first upload the customer shows interest
+in. Counters are recomputed from the rows whenever a chat is saved, so they cannot drift.
+
+Photos are saved as files in `UPLOADS_DIR` (default `server/data/uploads`; `/data/uploads` in Docker) as
+`<listing id>/<n>.jpg` and served at `/api/uploads/<listing id>/<n>.jpg` (the older `/api/listings/:id/images/:file` still works).
+Back up the database and the uploads folder together.
+
 ## Output
 
-Each listing is stored at `server/data/listings/<category>/<id>/listing.json` with its images
-in `images/`. Top-level keys: `category`, `images` (shot type per photo), `product.fields` (value,
+Each listing's full record is the `data` column of its `listings` row (and `GET /api/listings/:id`), with its photos in
+`listing_images`. Top-level keys: `category`, `images` (shot type per photo), `product.fields` (value,
 confidence, source, evidence, source photos per field), `product.attributes` (flat key -> value),
 `condition`, `warnings`, `missing`, `listing`, `market`, `pricing`, `meta` (model, timings per step, retries).
 
@@ -167,4 +191,4 @@ confidence, source, evidence, source photos per field), `product.attributes` (fl
 - Odometer tampering and hidden damage cannot be detected from photos. Low-confidence values are
   flagged for the seller to confirm.
 - Prices are derived from asking prices on public listing pages, not from completed sales or a price database. Only two-wheelers (BikeWale) and cars (CarWale) have a source so far. Variant/trim is not matched. Rupees only.
-- No auth, no database, no publishing yet - those are the next steps. (The sales chat has the same limits; see its section.)
+- No auth and no publishing yet - those are the next steps. (The sales chat has the same limits; see its section.)

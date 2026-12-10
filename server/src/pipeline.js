@@ -7,6 +7,7 @@ import { searchMarket } from "./marketSearch.js";
 import { estimatePrice } from "./pricing.js";
 import { applySellerDetails } from "./sellerDetails.js";
 import * as store from "./store.js";
+import { imageUrl } from "./store.js";
 
 /**
  * Listing pipeline (runs once per listing):
@@ -15,7 +16,8 @@ import * as store from "./store.js";
  *   3. extract         -> category-specific fields + condition   (vision model, pack-driven schema)
  *   4. draft listing   -> title / description / keywords         (text only)
  *      + market check -> price estimate (pricing.js, plain code: comps + the item's year/km/condition)
- * Progress is written to listing.json so the UI can poll it.
+ * Progress is saved to the database (listings table) after every step so the UI can poll it; photos go to the uploads
+ * folder and their paths to listing_images (see store.js).
  */
 
 export async function runPipeline(id, files, input) {
@@ -30,24 +32,25 @@ export async function runPipeline(id, files, input) {
     created_at: new Date().toISOString(),
     seller_input: input,
   };
-  store.save(id, listing);
-  const update = (patch) => {
+  await store.save(id, listing);
+  const update = async (patch) => {
     listing = { ...listing, ...patch };
-    store.save(id, listing);
+    await store.save(id, listing);
   };
 
   try {
     // 1. images ------------------------------------------------------------
     const prepared = [];
+    const imageRefs = [];
     for (let i = 0; i < files.length; i++) {
       const p = await prepareImage(files[i].buffer);
       prepared.push(p);
-      store.saveImage(id, i + 1, p.stored);
+      const rel = await store.saveImage(id, i + 1, p.stored, { width: p.width, height: p.height });
+      imageRefs.push({ index: i + 1, file: `${i + 1}.jpg`, path: rel, url: imageUrl(rel), width: p.width, height: p.height });
     }
-    const imageRefs = prepared.map((p, i) => ({ index: i + 1, file: `${i + 1}.jpg`, width: p.width, height: p.height }));
 
     // 2. classify ----------------------------------------------------------
-    update({ stage: "identifying_product", images: imageRefs });
+    await update({ stage: "identifying_product", images: imageRefs });
     const cls = await callJson({
       step: "classify",
       system: classifySystem(),
@@ -74,8 +77,7 @@ export async function runPipeline(id, files, input) {
       return { ...r, shot_type: c && SHOT_TYPES.includes(c.shot_type) ? c.shot_type : "other", usable: c?.usable ?? true, note: c?.note ?? "" };
     });
 
-    await store.relocate(id, categoryId); // segregate by product type from here on
-    update({
+    await update({
       stage: "extracting_details",
       images,
       category: {
@@ -115,10 +117,10 @@ export async function runPipeline(id, files, input) {
     const product = { attributes: toAttributes(fields), fields };
 
     // 4. listing draft -----------------------------------------------------
-    update({ stage: "writing_listing", product, condition, warnings, missing });
+    await update({ stage: "writing_listing", product, condition, warnings, missing });
     const drafted = await draftAndPrice(pack, fields, condition, input, track);
 
-    update({
+    await update({
       status: "ready",
       stage: "done",
       ...drafted,
@@ -132,7 +134,7 @@ export async function runPipeline(id, files, input) {
     });
   } catch (err) {
     console.error(`[${id}] pipeline failed:`, err);
-    update({ status: "failed", stage: "failed", error: err.message });
+    await update({ status: "failed", stage: "failed", error: err.message }).catch((e) => console.error(`[${id}] could not record the failure:`, e));
   }
 }
 
@@ -155,10 +157,15 @@ async function draftAndPrice(pack, fields, condition, input, track) {
 /**
  * The seller confirmed or corrected the compulsory details. Their values replace the photo readings,
  * then the missing-info list, listing text, market check and price are redone from the corrected record.
- * The first part runs synchronously, so the listing flips to "processing" before the caller returns.
+ * startConfirm resolves once the listing has flipped to "processing" (saved); `done` settles when the redraft is finished.
+ * confirmDetails waits for all of it.
  */
 export async function confirmDetails(id, values) {
-  const l = store.get(id);
+  return (await startConfirm(id, values)).done;
+}
+
+export async function startConfirm(id, values) {
+  const l = await store.get(id);
   const pack = getPack(l.category.id);
   const fields = structuredClone(l.product.fields);
   const conflicts = applySellerDetails(fields, values);
@@ -175,18 +182,21 @@ export async function confirmDetails(id, values) {
     details_confirmed: true,
     redraft_error: undefined,
   };
-  store.save(id, listing);
+  await store.save(id, listing);
+  return { done: redraft() };
 
-  const usage = [];
-  try {
-    const drafted = await draftAndPrice(pack, fields, l.condition, l.seller_input, (step, r) => usage.push({ step, model: r.model, elapsed_ms: r.elapsed_ms, attempts: r.attempts }));
-    listing = { ...listing, ...drafted, status: "ready", stage: "done", meta: { ...l.meta, usage: [...l.meta.usage, ...usage] } };
-  } catch (err) {
-    // The confirmed details are saved; keep the previous listing text and say it is out of date.
-    console.error(`[${id}] re-draft failed:`, err);
-    listing = { ...listing, status: "ready", stage: "done", redraft_error: `Your details were saved, but the listing text and price could not be refreshed: ${err.message}` };
+  async function redraft() {
+    const usage = [];
+    try {
+      const drafted = await draftAndPrice(pack, fields, l.condition, l.seller_input, (step, r) => usage.push({ step, model: r.model, elapsed_ms: r.elapsed_ms, attempts: r.attempts }));
+      listing = { ...listing, ...drafted, status: "ready", stage: "done", meta: { ...l.meta, usage: [...l.meta.usage, ...usage] } };
+    } catch (err) {
+      // The confirmed details are saved; keep the previous listing text and say it is out of date.
+      console.error(`[${id}] re-draft failed:`, err);
+      listing = { ...listing, status: "ready", stage: "done", redraft_error: `Your details were saved, but the listing text and price could not be refreshed: ${err.message}` };
+    }
+    await store.save(id, listing);
   }
-  store.save(id, listing);
 }
 
 // ---------------------------------------------------------------------------

@@ -18,11 +18,15 @@ RUN npx playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/* &
 
 COPY server/ai server/ai
 COPY server/src server/src
+COPY server/db server/db
 COPY server/packs server/packs
 COPY server/product_packs server/product_packs
 
-# Listings (JSON + images) live on a volume, writable by the unprivileged user.
-RUN mkdir -p /data/listings /data/chats && chown -R node:node /data
+# Uploaded photos live on a volume, writable by the unprivileged user. Everything else is in Postgres (DATABASE_URL).
+RUN mkdir -p /data/uploads && chown -R node:node /data
+# Set here, not in the ENV block at the top: changing that block would invalidate the cached Chromium layer (very slow to rebuild).
+# (DATA_DIR above is no longer used; remove it the next time you do a full rebuild.)
+ENV UPLOADS_DIR=/data/uploads
 USER node
 VOLUME /data
 

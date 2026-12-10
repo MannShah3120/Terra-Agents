@@ -26,7 +26,10 @@ export default function ChatView() {
     refreshChats();
   }, [refreshChats]);
 
-  useEffect(() => end.current?.scrollIntoView({ behavior: "smooth" }), [chat?.messages.length, busy]);
+  useEffect(() => {
+    // block body on purpose: an effect's return value is treated as its cleanup function
+    end.current?.scrollIntoView({ behavior: "smooth" });
+  }, [chat?.messages.length, busy]);
 
   async function begin(pack = packId) {
     setError("");

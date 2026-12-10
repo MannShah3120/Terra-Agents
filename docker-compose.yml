@@ -1,4 +1,23 @@
 services:
+  # Postgres: listings, photo paths, chat sessions and messages. The photo files themselves are in the terra-data volume.
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: terra
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-terra}
+      POSTGRES_DB: terra
+    volumes:
+      - terra-db:/var/lib/postgresql/data
+    # Published on localhost only, so `npm run dev` on the host can use the same database.
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U terra -d terra"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   server:
     build:
       context: .
@@ -9,8 +28,13 @@ services:
       - path: ./server/.env
         required: false
     environment:
+      DATABASE_URL: postgres://terra:${POSTGRES_PASSWORD:-terra}@db:5432/terra
+      UPLOADS_DIR: /data/uploads # photos go to the terra-data volume
       # Set MOCK_LLM=1 in your shell to run with fake data and no API calls.
       MOCK_LLM: ${MOCK_LLM:-0}
+    depends_on:
+      db:
+        condition: service_healthy
     volumes:
       - terra-data:/data
     # No published port: only the web container talks to the API.
@@ -29,4 +53,5 @@ services:
       - "${WEB_PORT:-8080}:80"
 
 volumes:
-  terra-data:
+  terra-data: # uploaded photos
+  terra-db: # Postgres data

@@ -90,6 +90,7 @@ function normalise(x, source) {
     location: x.location ?? "",
     images: x.images ?? [],
     source,
+    listing_id: x.listing_id ?? null, // set for uploaded listings: the row in the listings table this product is
   };
 }
 
@@ -121,17 +122,17 @@ export function listingToProduct(l, defaults = {}) {
       specs,
       tags: l.listing?.keywords ?? [],
       location: l.listing?.city ?? "",
-      images: l.images?.[0] ? [`/api/listings/${l.id}/images/${l.images[0].file}`] : [],
+      images: l.images?.[0] ? [l.images[0].url ?? `/api/listings/${l.id}/images/${l.images[0].file}`] : [],
+      listing_id: l.id,
     },
     "listing",
   );
 }
 
-function confirmedListings() {
+async function confirmedListings() {
   const out = [];
-  for (const s of store.list()) {
-    if (s.status !== "ready" || !s.category) continue;
-    const l = store.get(s.id);
+  for (const l of await store.listReady()) {
+    if (!l.category) continue;
     const needsConfirm = sellerFields(getPack(l.category.id)).length > 0; // vehicles: the seller must have confirmed the compulsory details
     if (needsConfirm && l.details_confirmed !== true) continue;
     out.push(l);
@@ -140,13 +141,13 @@ function confirmedListings() {
 }
 
 /** The pack ready for the agent: static products plus (optionally) the confirmed listings. */
-export function getProductPack(id) {
+export async function getProductPack(id) {
   const p = raw.get(id);
   if (!p) return null;
   const products = p.products.map((x) => normalise(x, "pack"));
   if (p.include_listings) {
     const have = new Set(products.map((x) => x.id));
-    for (const l of confirmedListings()) {
+    for (const l of await confirmedListings()) {
       const x = listingToProduct(l, p.listing_defaults);
       if (x && !have.has(x.id)) products.push(x);
     }

@@ -4,16 +4,24 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
 
-const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.resolve(here, "../data/listings");
+// Uploaded photos live on disk here (the database stores each photo's path, relative to this folder) and are served at /api/uploads.
+const uploadsDir = process.env.UPLOADS_DIR ? path.resolve(process.env.UPLOADS_DIR) : path.resolve(here, "../data/uploads");
 
 export const config = {
   port: Number(process.env.PORT || 3001),
-  dataDir,
+  uploadsDir,
   packsDir: path.resolve(here, "../packs"),
 
-  // Sales chat: product packs (what the agent sells) and saved conversations (next to the listings, in the same volume).
+  // Postgres: listings, photo paths, chat sessions and messages. DATABASE_URL, or the standard PG* variables.
+  // DB_SCHEMA keeps everything in its own schema (the tests use a throwaway one); the default is "public".
+  db: {
+    url: process.env.DATABASE_URL || undefined,
+    schema: process.env.DB_SCHEMA || "public",
+    migrationsDir: path.resolve(here, "../db/migrations"),
+  },
+
+  // Sales chat: product packs (what the agent sells). Conversations are saved in Postgres.
   productPacksDir: process.env.PRODUCT_PACKS_DIR ? path.resolve(process.env.PRODUCT_PACKS_DIR) : path.resolve(here, "../product_packs"),
-  chatsDir: process.env.CHATS_DIR ? path.resolve(process.env.CHATS_DIR) : path.resolve(dataDir, "../chats"),
   sales: {
     maxMessageChars: 1000,
     maxMessagesPerChat: 300,

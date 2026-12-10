@@ -22,12 +22,22 @@ const price = (n) => `₹${n.toLocaleString("en-IN")}`;
 const unique = (a) => [...new Set(a)];
 
 export function createSalesAgent({ call = callJson } = {}) {
-  /** Starts a chat with the pack's opening line already in the transcript. */
-  function start(packId) {
-    const pack = getProductPack(packId);
+  /**
+   * Starts a chat with the pack's opening line already in the transcript.
+   * With `listingId` the chat is about that uploaded product: it is linked to it (chat_sessions.listing_id) and is the
+   * product under discussion from the first message. Returns null for an unknown pack and throws 404 for an unknown listing.
+   */
+  async function start(packId, { listingId = null } = {}) {
+    const pack = await getProductPack(packId);
     if (!pack) return null;
     const opening = openingMessage(pack);
-    const session = sessions.createSession(packId, opening);
+    let focus = null;
+    if (listingId) {
+      focus = pack.products.find((p) => p.listing_id === listingId);
+      if (!focus) throw httpError(404, "That uploaded product is not available in this product pack.");
+    }
+    const session = await sessions.createSession(packId, opening, { listingId: focus?.listing_id ?? null, focus: focus ? [focus.id] : [] });
+    if (focus) await sessions.save(session, { products: [track(focus, null)] });
     return { session, opening, pack };
   }
 
@@ -36,9 +46,9 @@ export function createSalesAgent({ call = callJson } = {}) {
   }
 
   async function turn(sessionId, rawMessage) {
-    const session = sessions.getSession(sessionId);
+    const session = await sessions.getSession(sessionId);
     if (!session) throw httpError(404, "Chat not found.");
-    const pack = getProductPack(session.pack_id);
+    const pack = await getProductPack(session.pack_id);
     if (!pack) throw httpError(404, "This product pack is no longer available.");
 
     const message = String(rawMessage ?? "").replace(/\s+/g, " ").trim().slice(0, config.sales.maxMessageChars);
@@ -135,7 +145,9 @@ export function createSalesAgent({ call = callJson } = {}) {
     const now = new Date().toISOString();
     session.messages.push({ role: "user", content: message, at: now }, { role: "assistant", content: reply, at: now, language: state.language, script: d.script });
     session.state = state;
-    sessions.save(session);
+    // Products this turn touched: the one the customer named, the one a price was settled for, and the ones the reply talked about.
+    const touched = unique([...(named.length === 1 ? [named[0].id] : []), ...(decisionPrice && focused ? [focused.id] : []), ...mentioned]);
+    await sessions.save(session, { products: touched.map((id) => track(byId.get(id), state.agreed[id] ?? null)) });
 
     return {
       session_id: session.id,
@@ -153,6 +165,9 @@ export function createSalesAgent({ call = callJson } = {}) {
 
   return { start, respond };
 }
+
+/** What chat_session_products records about a product. */
+const track = (p, agreed) => ({ product_id: p.id, listing_id: p.listing_id, source: p.source, agreed_price: agreed });
 
 /** Qualifying questions from the pack that the customer has not answered yet. */
 export function missingQuestions(pack, state) {

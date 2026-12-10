@@ -1,111 +1,119 @@
 import fs from "node:fs";
 import path from "node:path";
 import { config } from "./config.js";
+import { query, transaction } from "./db.js";
 
 /**
- * Plain-file storage, segregated by product category:
- *   data/listings/<category>/<id>/listing.json
- *   data/listings/<category>/<id>/images/1.jpg ...
- * New jobs start in data/listings/_inbox/<id> until the category is known.
- * (Swap for Postgres + object storage later; the interface stays the same.)
+ * Listing storage (Postgres + a folder of photos):
+ *   listings          one row per upload; `data` holds the full pipeline record, columns hold what we filter / count by
+ *   listing_images    one row per photo: its path (relative to the uploads folder) and what it shows
+ *   <uploads>/<listing id>/1.jpg ...   the photo files, served at /api/uploads/<listing id>/1.jpg
+ * Every function is async. The record you `save` is the same JSON document the pipeline has always produced.
  */
 
-const INBOX = "_inbox";
-const dirCache = new Map();
+const ID = /^[0-9a-f-]{36}$/;
+const relPath = (id, index) => `${id}/${index}.jpg`; // always forward slashes: it is also part of the URL
+export const imageUrl = (rel) => `/api/uploads/${rel}`;
 
-fs.mkdirSync(config.dataDir, { recursive: true });
-
-function categoryDirs() {
-  return fs.readdirSync(config.dataDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+/** Registers a new upload (status "processing") and makes its photo folder. */
+export async function createJob(id) {
+  await fs.promises.mkdir(path.join(config.uploadsDir, id), { recursive: true });
+  await query("INSERT INTO listings (id) VALUES ($1) ON CONFLICT (id) DO NOTHING", [id]);
 }
 
-export function findDir(id) {
-  if (!/^[0-9a-f-]{36}$/.test(id)) return null;
-  const cached = dirCache.get(id);
-  if (cached && fs.existsSync(cached)) return cached;
-  for (const cat of categoryDirs()) {
-    const dir = path.join(config.dataDir, cat, id);
-    if (fs.existsSync(dir)) {
-      dirCache.set(id, dir);
-      return dir;
+/** Writes photo number `index` (1-based) to disk and records its path. Returns the relative path. */
+export async function saveImage(id, index, buffer, { width = null, height = null } = {}) {
+  const rel = relPath(id, index);
+  const abs = path.join(config.uploadsDir, rel);
+  await fs.promises.mkdir(path.dirname(abs), { recursive: true });
+  await fs.promises.writeFile(abs, buffer);
+  await transaction(async (db) => {
+    await db.query(
+      `INSERT INTO listing_images (listing_id, position, file_name, file_path, width, height, size_bytes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (listing_id, position) DO UPDATE
+         SET file_name = EXCLUDED.file_name, file_path = EXCLUDED.file_path, width = EXCLUDED.width, height = EXCLUDED.height, size_bytes = EXCLUDED.size_bytes`,
+      [id, index, `${index}.jpg`, rel, width, height, buffer.length],
+    );
+    await db.query("UPDATE listings SET image_count = (SELECT count(*) FROM listing_images WHERE listing_id = $1) WHERE id = $1", [id]);
+  });
+  return rel;
+}
+
+/** Saves the whole record, and mirrors the bits we query on into columns (and the photo notes into listing_images). */
+export async function save(id, listing) {
+  const title = listing.listing?.title ?? listing.category?.product_summary ?? null;
+  await transaction(async (db) => {
+    await db.query(
+      `INSERT INTO listings (id, status, stage, category_id, category_label, title, city, asking_price, seller_notes, details_confirmed, error, data, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13::timestamptz, now()))
+       ON CONFLICT (id) DO UPDATE SET
+         status = EXCLUDED.status, stage = EXCLUDED.stage, category_id = EXCLUDED.category_id, category_label = EXCLUDED.category_label,
+         title = EXCLUDED.title, city = EXCLUDED.city, asking_price = EXCLUDED.asking_price, seller_notes = EXCLUDED.seller_notes,
+         details_confirmed = EXCLUDED.details_confirmed, error = EXCLUDED.error, data = EXCLUDED.data, updated_at = now()`,
+      [
+        id,
+        listing.status ?? "processing",
+        listing.stage ?? null,
+        listing.category?.id ?? null,
+        listing.category?.label ?? null,
+        title,
+        listing.seller_input?.city || null,
+        listing.seller_input?.asking_price ?? null,
+        listing.seller_input?.notes || null,
+        listing.details_confirmed === true,
+        listing.error ?? null,
+        JSON.stringify(listing),
+        listing.created_at ?? null,
+      ],
+    );
+    for (const im of listing.images ?? []) {
+      await db.query(
+        `UPDATE listing_images SET width = COALESCE($3, width), height = COALESCE($4, height), shot_type = $5, usable = $6, note = $7
+         WHERE listing_id = $1 AND position = $2`,
+        [id, im.index, im.width ?? null, im.height ?? null, im.shot_type ?? null, im.usable ?? null, im.note ?? null],
+      );
     }
-  }
-  return null;
+  });
 }
 
-export function createJob(id) {
-  const dir = path.join(config.dataDir, INBOX, id);
-  fs.mkdirSync(path.join(dir, "images"), { recursive: true });
-  dirCache.set(id, dir);
-  return dir;
+export async function get(id) {
+  if (!ID.test(id ?? "")) return null;
+  const { rows } = await query("SELECT data FROM listings WHERE id = $1", [id]);
+  const data = rows[0]?.data;
+  return data && Object.keys(data).length ? data : null; // a row with no record yet is a job that has not saved anything
 }
 
-export function saveImage(id, index, buffer) {
-  fs.writeFileSync(path.join(findDir(id), "images", `${index}.jpg`), buffer);
+/** The counters kept beside the record: photos uploaded and chats that discussed it. */
+export async function counts(id) {
+  if (!ID.test(id ?? "")) return null;
+  const { rows } = await query("SELECT image_count, chat_count FROM listings WHERE id = $1", [id]);
+  return rows[0] ?? null;
 }
 
-export function save(id, listing) {
-  const dir = findDir(id);
-  fs.writeFileSync(path.join(dir, "listing.json"), JSON.stringify(listing, null, 2));
+/** Absolute path of one photo on disk, or null. */
+export async function imagePath(id, file) {
+  if (!ID.test(id ?? "") || !/^\d+\.jpg$/.test(file ?? "")) return null;
+  const { rows } = await query("SELECT file_path FROM listing_images WHERE listing_id = $1 AND file_name = $2", [id, file]);
+  if (!rows[0]) return null;
+  const abs = path.join(config.uploadsDir, rows[0].file_path);
+  return fs.existsSync(abs) ? abs : null;
 }
 
-/**
- * Move a job from the inbox into its category folder.
- * On Windows a rename can fail with EPERM/EBUSY while antivirus or the indexer briefly holds the
- * folder, so retry a few times and finally fall back to copy + delete.
- */
-export async function relocate(id, category) {
-  const from = findDir(id);
-  const to = path.join(config.dataDir, category, id);
-  if (from === to) return;
-  fs.mkdirSync(path.dirname(to), { recursive: true });
-
-  for (let attempt = 1; attempt <= 5; attempt++) {
-    try {
-      fs.renameSync(from, to);
-      dirCache.set(id, to);
-      return;
-    } catch (err) {
-      if (!["EPERM", "EBUSY", "EACCES"].includes(err.code)) throw err;
-      await new Promise((r) => setTimeout(r, 50 * attempt));
-    }
-  }
-  fs.cpSync(from, to, { recursive: true });
-  dirCache.set(id, to);
-  fs.rm(from, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }, () => {}); // best effort
+/** Summaries for the UI: newest first. */
+export async function list() {
+  const { rows } = await query(
+    `SELECT l.id, l.status, l.category_id AS category, l.category_label, l.title, l.created_at, l.image_count, l.chat_count,
+            (SELECT file_name FROM listing_images i WHERE i.listing_id = l.id ORDER BY position LIMIT 1) AS thumbnail
+       FROM listings l
+      WHERE l.data <> '{}'::jsonb
+      ORDER BY l.created_at DESC`,
+  );
+  return rows.map((r) => ({ ...r, created_at: r.created_at.toISOString() }));
 }
 
-export function get(id) {
-  const dir = findDir(id);
-  if (!dir) return null;
-  const file = path.join(dir, "listing.json");
-  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
-}
-
-export function imagePath(id, file) {
-  const dir = findDir(id);
-  if (!dir || !/^\d+\.jpg$/.test(file)) return null;
-  const p = path.join(dir, "images", file);
-  return fs.existsSync(p) ? p : null;
-}
-
-/** Summaries grouped for the UI: newest first. */
-export function list() {
-  const out = [];
-  for (const cat of categoryDirs()) {
-    for (const id of fs.readdirSync(path.join(config.dataDir, cat))) {
-      const l = get(id);
-      if (!l) continue;
-      out.push({
-        id: l.id,
-        status: l.status,
-        category: l.category?.id ?? null,
-        category_label: l.category?.label ?? null,
-        title: l.listing?.title ?? l.category?.product_summary ?? null,
-        created_at: l.created_at,
-        thumbnail: l.images?.[0]?.file ?? null,
-      });
-    }
-  }
-  return out.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+/** Full records of every finished listing: what the sales agent may sell. */
+export async function listReady() {
+  const { rows } = await query("SELECT data FROM listings WHERE status = 'ready' ORDER BY created_at");
+  return rows.map((r) => r.data);
 }

@@ -1,23 +1,22 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
 
-// Must be set before the app modules are imported.
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "terra-test-"));
-process.env.DATA_DIR = tmp;
+// Must come before the app modules are imported: it points them at a private Postgres schema and a temp uploads folder.
 process.env.MOCK_LLM = "1";
+const { tmp, teardown } = await import("./dbEnv.js");
 
 const { loadPacks, getPack, extractionSchema, classificationSchema, listCategories } = await import("../src/packs.js");
-const { runPipeline, confirmDetails } = await import("../src/pipeline.js");
+const { runPipeline, confirmDetails, startConfirm } = await import("../src/pipeline.js");
 const { sellerFields, validateSellerDetails, applySellerDetails } = await import("../src/sellerDetails.js");
 const store = await import("../src/store.js");
+const { query } = await import("../src/db.js");
 const { randomUUID } = await import("node:crypto");
 
 before(() => loadPacks());
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+after(() => teardown());
 
 test("packs inherit fields and photo checklists from their parents", () => {
   const car = getPack("car");
@@ -89,17 +88,17 @@ test("seller values override photo readings and conflicts are flagged", () => {
 test("confirming details replaces the photo readings, clears questions and refreshes the listing", async () => {
   const img = await sharp({ create: { width: 640, height: 480, channels: 3, background: "#888" } }).jpeg().toBuffer();
   const id = randomUUID();
-  store.createJob(id);
+  await store.createJob(id);
   await runPipeline(id, [{ buffer: img }], { notes: "", city: "Pune", asking_price: null, category_hint: "car" });
-  assert.equal(store.get(id).status, "ready");
-  assert.ok(!store.get(id).details_confirmed, "nothing is confirmed straight after extraction");
+  assert.equal((await store.get(id)).status, "ready");
+  assert.ok(!(await store.get(id)).details_confirmed, "nothing is confirmed straight after extraction");
 
   const details = { odometer_km: 45200, fuel_type: "diesel", transmission: "amt", registration_number: "MH12AB1234", year: 2019 };
-  const done = confirmDetails(id, details);
-  assert.equal(store.get(id).status, "processing", "flips to processing synchronously");
-  await done;
+  const started = await startConfirm(id, details);
+  assert.equal((await store.get(id)).status, "processing", "flips to processing before the slow part");
+  await started.done;
 
-  const l = store.get(id);
+  const l = await store.get(id);
   assert.equal(l.status, "ready", l.error);
   assert.equal(l.details_confirmed, true);
   for (const [k, v] of Object.entries(details)) {
@@ -112,7 +111,7 @@ test("confirming details replaces the photo readings, clears questions and refre
   // Correcting again keeps the original photo reading, and replaces (not stacks) the conflict warnings.
   await confirmDetails(id, { ...details, odometer_km: 51000 });
   await confirmDetails(id, { ...details, odometer_km: 52000 });
-  const again = store.get(id);
+  const again = await store.get(id);
   assert.equal(again.product.attributes.odometer_km, 52000);
   assert.ok(again.seller_conflicts.length > 0, "mock photo readings differ from the entered values");
   for (const c of again.seller_conflicts) assert.equal(again.warnings.filter((w) => w === c).length, 1, "each conflict appears once");
@@ -122,15 +121,26 @@ test("confirming details replaces the photo readings, clears questions and refre
 test("mock pipeline produces a segregated, complete listing record", async () => {
   const img = await sharp({ create: { width: 640, height: 480, channels: 3, background: "#888" } }).jpeg().toBuffer();
   const id = randomUUID();
-  store.createJob(id);
+  await store.createJob(id);
   await runPipeline(id, [{ buffer: img }, { buffer: img }], { notes: "n", city: "Pune", asking_price: "1000", category_hint: "furniture" });
 
-  const l = store.get(id);
+  const l = await store.get(id);
   assert.equal(l.status, "ready", l.error);
   assert.equal(l.category.id, "furniture");
   assert.equal(l.category.confidence, "user_selected");
-  assert.ok(fs.existsSync(path.join(tmp, "furniture", id, "listing.json")), "stored under its category folder");
-  assert.ok(fs.existsSync(path.join(tmp, "furniture", id, "images", "2.jpg")));
+
+  // The record, its category and photo count are in Postgres; the photos are files whose paths are in listing_images.
+  const row = (await query("SELECT status, category_id, image_count, chat_count, title FROM listings WHERE id = $1", [id])).rows[0];
+  assert.deepEqual({ ...row }, { status: "ready", category_id: "furniture", image_count: 2, chat_count: 0, title: l.listing.title });
+  const imgs = (await query("SELECT position, file_name, file_path, width, height, shot_type FROM listing_images WHERE listing_id = $1 ORDER BY position", [id])).rows;
+  assert.deepEqual(imgs.map((i) => i.file_path), [`${id}/1.jpg`, `${id}/2.jpg`]);
+  assert.ok(imgs.every((i) => i.width > 0 && i.height > 0 && i.shot_type), "dimensions and the classified shot type are recorded");
+  assert.ok(fs.existsSync(path.join(tmp, "uploads", id, "2.jpg")));
+  assert.deepEqual(l.images.map((i) => i.path), [`${id}/1.jpg`, `${id}/2.jpg`]);
+  assert.equal(l.images[0].url, `/api/uploads/${id}/1.jpg`);
+  assert.equal(await store.imagePath(id, "1.jpg"), path.join(tmp, "uploads", id, "1.jpg"));
+  assert.equal(await store.imagePath(id, "9.jpg"), null);
+  assert.ok((await store.list()).some((s) => s.id === id && s.category === "furniture" && s.image_count === 2 && s.thumbnail === "1.jpg"));
   assert.ok(l.product.fields.furniture_type && l.product.attributes.furniture_type !== undefined);
   assert.ok(l.listing.title && l.meta.usage.length === 3);
   assert.ok(["ok", "insufficient_data", "error"].includes(l.pricing.status), "pricing is always recorded");
