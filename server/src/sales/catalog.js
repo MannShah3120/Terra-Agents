@@ -43,6 +43,22 @@ export function listProductPacks() {
   }));
 }
 
+/** What the chat's "products" picker offers: for each pack its demo products and (if it sells uploads) its live listings, with counts. */
+export async function listProductSources() {
+  const out = [];
+  for (const p of raw.values()) {
+    const sources = [];
+    const live = p.include_listings ? (await liveProducts(p)).length : 0;
+    // Order matters: the first one is what the chat picker opens on. Real listings first, so sample items never answer by default.
+    // Every turn re-reads the catalogue, so a product listed mid-chat is found too.
+    if (p.include_listings) sources.push({ source: "live", label: "Live listings", products: live });
+    if (p.include_listings && p.products.length) sources.push({ source: "all", label: "All products", products: p.products.length + live });
+    if (p.products.length || !p.include_listings) sources.push({ source: "demo", label: "Demo products", products: p.products.length });
+    out.push({ id: p.id, label: p.label ?? p.business.name, business: p.business.name, include_listings: !!p.include_listings, sample: !!p.sample, sources });
+  }
+  return out;
+}
+
 function validate(p, file) {
   const fail = (msg) => {
     throw new Error(`Product pack ${file}: ${msg}`);
@@ -95,6 +111,28 @@ function normalise(x, source) {
   };
 }
 
+/**
+ * The photos of an uploaded listing, in the order a buyer should see them. For a car the front always comes first (it is what the
+ * buyer sees on the card), then the other outside views, the inside and the mechanical shots, and the paper-like shots (a spec
+ * sheet, a screenshot, a description) last. Other categories keep the order they were uploaded in. Never mutates the listing.
+ */
+const CAR_PHOTO_ORDER = ["front", "front_three_quarter", "rear_three_quarter", "left_side", "right_side", "rear", "top", "interior", "dashboard_odometer", "engine", "wheels_tyres"];
+const LAST_PHOTOS = ["document", "detail", "other"]; // spec sheets, screenshots, close-ups of paperwork or text
+
+export function orderedPhotos(l, max = 12) {
+  const all = l.images ?? [];
+  const good = all.filter((im) => im.usable !== false); // photos flagged as blurry or unreadable are not shown to buyers...
+  const photos = good.length ? good : all; // ...unless there is nothing else
+  const rank = (im) => {
+    const shot = im.shot_type ?? "other";
+    if (LAST_PHOTOS.includes(shot)) return 1000;
+    const i = CAR_PHOTO_ORDER.indexOf(shot);
+    return i >= 0 ? i : 500; // other shots sit between the known ones and the paperwork
+  };
+  const sorted = l.category?.id === "car" ? photos.map((im, i) => [im, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([im]) => im) : photos;
+  return sorted.slice(0, max).map((im) => im.url ?? `/api/listings/${l.id}/images/${im.file}`);
+}
+
 /** A confirmed listing from the photo flow, as a product. Private fields (e.g. number plate) are left out. */
 export function listingToProduct(l, defaults = {}) {
   // The price the seller set after the photos were read; before that, what they typed at upload, else the market recommendation.
@@ -124,7 +162,7 @@ export function listingToProduct(l, defaults = {}) {
       specs,
       tags: l.listing?.keywords ?? [],
       location: l.listing?.city ?? "",
-      images: l.images?.[0] ? [l.images[0].url ?? `/api/listings/${l.id}/images/${l.images[0].file}`] : [],
+      images: orderedPhotos(l),
       listing_id: l.id,
     },
     "listing",
@@ -143,16 +181,18 @@ async function confirmedListings() {
 }
 
 /** The pack ready for the agent: static products plus (optionally) the confirmed listings. */
-export async function getProductPack(id) {
+/** Which products a chat is about: the pack's own sample products ("demo"), the uploaded listings ("live"), or both ("all"). */
+export const SOURCES = ["demo", "live", "all"];
+
+const liveProducts = async (p) => (await confirmedListings()).map((l) => listingToProduct(l, p.listing_defaults)).filter(Boolean);
+
+export async function getProductPack(id, { source = "all" } = {}) {
   const p = raw.get(id);
   if (!p) return null;
-  const products = p.products.map((x) => normalise(x, "pack"));
-  if (p.include_listings) {
+  const products = source === "live" ? [] : p.products.map((x) => normalise(x, "pack"));
+  if (p.include_listings && source !== "demo") {
     const have = new Set(products.map((x) => x.id));
-    for (const l of await confirmedListings()) {
-      const x = listingToProduct(l, p.listing_defaults);
-      if (x && !have.has(x.id)) products.push(x);
-    }
+    for (const x of await liveProducts(p)) if (!have.has(x.id)) products.push(x);
   }
   return {
     id: p.id,
@@ -164,6 +204,7 @@ export async function getProductPack(id) {
     faqs: p.faqs ?? [],
     qualifying_questions: p.qualifying_questions ?? [],
     handoff: p.handoff ?? {},
+    sells_listings: !!p.include_listings,
     products,
   };
 }
@@ -184,5 +225,6 @@ export function productCard(x, agreedPrice = null) {
     condition: x.condition,
     highlights: x.highlights.slice(0, 3),
     image: x.images[0] ?? null,
+    images: x.images,
   };
 }

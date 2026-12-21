@@ -9,11 +9,11 @@ const { tmp, teardown } = await import("./dbEnv.js");
 
 const lang = await import("../src/sales/language.js");
 const { findAmounts, findAmount, findPhone } = await import("../src/sales/amount.js");
-const { negotiate, plausibleOffer, tidyUp, ladderPrice } = await import("../src/sales/negotiation.js");
+const { negotiate, nearMiss, nearBand, plausibleOffer, tidyUp, ladderPrice } = await import("../src/sales/negotiation.js");
 const { validateSalePrice, effectiveFloor, suggestedAsking } = await import("../src/salePrice.js");
 const { loadProductPacks, getProductPack, listingToProduct, productCard } = await import("../src/sales/catalog.js");
 const { shortlist, namedProducts, overview } = await import("../src/sales/search.js");
-const { createSalesAgent, missingQuestions } = await import("../src/sales/agent.js");
+const { createSalesAgent, missingQuestions, priceStatusOf } = await import("../src/sales/agent.js");
 const { createCaller } = await import("../src/llm.js");
 const { turnSchema } = await import("../src/sales/prompts.js");
 const sessions = await import("../src/sales/sessions.js");
@@ -90,6 +90,10 @@ test("amounts are read in lakh / k / digits in any script, and years, km and pho
   assert.equal(findAmount("my number is 98765 43210"), null);
   assert.equal(findAmount("+91 9876543210 call me, budget 5 lakh"), 500000);
   assert.deepEqual(findAmounts("Rs 2019 only"), [2019], "an explicit rupee sign makes it money");
+  // "lpa" is how people say lakh when haggling ("i can go till 8 lpa"); it used to be missed, so the offer was never seen
+  assert.deepEqual(findAmounts("i can go till 8 lpa"), [800000]);
+  assert.deepEqual(findAmounts("9.5 LPA max"), [950000]);
+  assert.deepEqual(findAmounts("8 lakhs"), [800000]);
 });
 
 test("Indian mobile numbers are read from a message", () => {
@@ -127,6 +131,25 @@ test("negotiation does not drop the price at the first ask: it stands, then conc
   assert.equal(ladderPrice(p, 0), 515000);
   assert.ok(tidyUp(497500) >= 497500);
   assert.ok(plausibleOffer(p, 480000) && !plausibleOffer(p, 5000) && !plausibleOffer(p, 9000000));
+});
+
+test("an offer far below the lowest price is declined; one just under it is a near miss for the seller to see", () => {
+  const p = { price: 1100000, floor: 990000, negotiable: true }; // lowest = 10% off; the near band is 5% of the asking price
+  const band = nearBand(p);
+  assert.equal(band, 55000);
+  // 8 lakh is nowhere near: declined, the round does not advance, and the seller is not bothered
+  assert.equal(negotiate(p, 800000, 0).action, "lowball");
+  assert.equal(nearMiss(p, 800000), false);
+  // just under the lowest price: it is negotiated normally, and flagged as close
+  assert.equal(negotiate(p, 960000, 3).action, "counter");
+  assert.equal(nearMiss(p, 960000), true);
+  assert.equal(nearMiss(p, 990000 - band), true, "the edge of the band still counts");
+  assert.equal(nearMiss(p, 990000 - band - 1), false);
+  assert.equal(negotiate(p, 990000 - band - 1, 3).action, "lowball");
+  // at or above the lowest price there is nothing to alert about
+  assert.equal(nearMiss(p, 990000), false);
+  assert.equal(nearMiss(p, 1050000), false);
+  assert.equal(nearMiss({ price: 1100000, floor: 1100000, negotiable: false }, 1090000), false, "a fixed price has no room to be near");
 });
 
 // ---- the seller's price: asking price + optional lowest price ----------------------------------------------------------
@@ -258,7 +281,7 @@ test("callJson puts earlier chat turns between the system prompt and the new mes
   let seen;
   const call = createCaller(async (messages) => {
     seen = messages;
-    return JSON.stringify({ reply: "hi", language: "english", script: "latin", switch_requested: false, stage: "greeting", mentioned_product_ids: [], customer_name: "", requirements: [], visit_time: "", wants_human: false });
+    return JSON.stringify({ reply: "hi", language: "english", script: "latin", switch_requested: false, stage: "greeting", mentioned_product_ids: [], customer_name: "", requirements: [], visit_time: "", wants_human: false, wants_photos: false });
   });
   await call({ step: "chat", system: "S", history: [{ role: "assistant", content: "A1" }, { role: "user", content: "U1" }], content: "U2", schema: turnSchema });
   assert.deepEqual(seen.map((m) => m.role), ["system", "assistant", "user", "user"]);
@@ -278,6 +301,7 @@ const turnData = (over = {}) => ({
   requirements: [],
   visit_time: "",
   wants_human: false,
+  wants_photos: false,
   ...over,
 });
 
@@ -388,6 +412,141 @@ test("the best price is said once and then only repeated; a lowball is not a rou
   assert.match(calls.at(-1).system, /stay with the agreed ₹4,90,000/);
   // every instruction forbids talking about percentages / room
   assert.ok(calls.filter((c) => /NEGOTIATION DECISION/.test(c.system)).every((c) => /Never mention a percentage/.test(c.system)));
+});
+
+test("a price just under the lowest alerts the seller; a far-too-low one is declined without any alert or hand-off", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const store = await import("../src/store.js");
+  const base = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../product_packs/terra-demo.json"), "utf8"));
+  const dir = fs.mkdtempSync(path.join(tmp, "packs-"));
+  fs.writeFileSync(path.join(dir, "p.json"), JSON.stringify({ ...base, id: "near-pack", include_listings: true, products: [] }));
+  loadProductPacks(dir);
+  const id = randomUUID();
+  try {
+    await store.createJob(id);
+    await store.save(id, {
+      id, status: "ready", stage: "done", created_at: new Date().toISOString(), details_confirmed: true,
+      seller_input: { city: "Surat", asking_price: null, notes: "", category_hint: null },
+      category: { id: "car", label: "Car" }, images: [],
+      listing: { title: "2021 MG Hector", description: "One owner", highlights: [], keywords: [], asking_price: null, city: "Surat" },
+      pricing: { tiers: { recommended_listing: 1100000 } },
+      product: { attributes: {}, fields: {} }, condition: { grade: "good", summary: "", issues: [] },
+      sale: { asking_price: 1100000, floor_price: 990000, floor_input: null }, // lowest: 9,90,000
+    });
+    const pid = `L-${id.slice(0, 8)}`;
+    // "8 lpa" on an 11 lakh car: declined, no confirm-with-the-team fallback, no alert. The reply repeats the customer's own
+    // number, which used to be rejected as an invented price because "lpa" was not understood.
+    const lowReply = turnData({ reply: "Thank you, but ₹8,00,000 is well below what this car is worth.", mentioned_product_ids: [pid], stage: "negotiating" });
+    const lowball = scripted(lowReply);
+    const lowAgent = createSalesAgent({ call: lowball.call });
+    const far = await lowAgent.start("near-pack", { listingId: id });
+    const r1 = await lowAgent.respond(far.session.id, "i can go till 8 lpa");
+    assert.equal(lowball.calls.length, 1, "no retry");
+    assert.ok(!r1.degraded && !r1.handoff, "a low offer is not a reason to hand the chat to a person");
+    assert.equal(r1.reply, lowReply.reply);
+    assert.match(lowball.calls[0].system, /far below what this item is worth/);
+    assert.deepEqual((await sessions.getSession(far.session.id)).state.seller_alerts, {});
+
+    const reply = turnData({ reply: "Thank you for the offer. I will note it down.", mentioned_product_ids: [pid], stage: "negotiating" });
+    const { call, calls } = scripted(reply);
+    const agent = createSalesAgent({ call });
+
+    // the same car, an offer just under the lowest price, held until the best price has been said
+    const near = await agent.start("near-pack", { listingId: id });
+    const say = (m) => agent.respond(near.session.id, m);
+    await say("9.6 lakh?");
+    await say("9.6 lakh");
+    await say("9.6 lakh");
+    assert.deepEqual((await sessions.getSession(near.session.id)).state.seller_alerts, {}, "still on the way down: nothing for the seller yet");
+    await say("9.6 lakh please");
+    assert.match(calls.at(-1).system, /pass it on to the seller/);
+    const state = (await sessions.getSession(near.session.id)).state;
+    assert.deepEqual(Object.keys(state.seller_alerts), [pid]);
+    assert.equal(state.seller_alerts[pid].offer, 960000);
+    assert.equal(state.seller_alerts[pid].listing_id, id);
+
+    // the seller sees it (by listing and in the overall list), and only for the near chat
+    const forListing = await sessions.listSessions({ listingId: id });
+    assert.equal(forListing.find((c) => c.id === near.session.id).seller_alerts[0].offer, 960000);
+    assert.equal(forListing.find((c) => c.id === far.session.id).seller_alerts.length, 0);
+
+    // if the buyer then takes the best price, the alert is closed
+    await say("ok 9.9 lakh");
+    assert.match(calls.at(-1).system, /ACCEPTED at ₹9,90,000/);
+    assert.deepEqual((await sessions.getSession(near.session.id)).state.seller_alerts, {});
+  } finally {
+    loadProductPacks();
+  }
+});
+
+test("photos: a car's front comes first and paperwork last; asking for photos shows a gallery of that product", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const store = await import("../src/store.js");
+  const { orderedPhotos } = await import("../src/sales/catalog.js");
+  const base = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../product_packs/terra-demo.json"), "utf8"));
+  const dir = fs.mkdtempSync(path.join(tmp, "packs-"));
+  fs.writeFileSync(path.join(dir, "p.json"), JSON.stringify({ ...base, id: "photo-pack", include_listings: true, products: [] }));
+  loadProductPacks(dir);
+
+  const shots = (...types) => types.map((shot_type, i) => ({ index: i + 1, file: `${i + 1}.jpg`, shot_type, usable: true }));
+  const make = (id, category, images) => ({
+    id, status: "ready", stage: "done", created_at: new Date().toISOString(), details_confirmed: true,
+    seller_input: { city: "Surat", asking_price: null, notes: "", category_hint: null },
+    category: { id: category, label: category }, images,
+    listing: { title: `Listing ${category}`, description: "", highlights: [], keywords: [], asking_price: null, city: "Surat" },
+    pricing: { tiers: { recommended_listing: 1100000 } },
+    product: { attributes: {}, fields: {} }, condition: { grade: "good", summary: "", issues: [] },
+    sale: { asking_price: 1100000, floor_price: 990000, floor_input: null },
+  });
+  const file = (id) => (n) => `/api/listings/${id}/images/${n}.jpg`;
+
+  // ordering (pure)
+  const carId = randomUUID();
+  const f = file(carId);
+  assert.deepEqual(
+    orderedPhotos(make(carId, "car", shots("other", "interior", "left_side", "document", "front_three_quarter", "front"))),
+    [6, 5, 3, 2, 1, 4].map(f), // front, front 3/4, left, interior, then the "other" and the "document" shot last, in upload order
+  );
+  assert.deepEqual(orderedPhotos(make(carId, "car", shots("other", "front"))), [2, 1].map(f), "the front is always first");
+  assert.deepEqual(orderedPhotos(make(carId, "car", shots("interior", "detail", "wheels_tyres"))), [1, 3, 2].map(f), "no front photo: the rest keep their order, paperwork last");
+  const laptopId = randomUUID();
+  assert.deepEqual(orderedPhotos(make(laptopId, "electronics", shots("other", "front"))), [1, 2].map(file(laptopId)), "only cars are re-ordered");
+  const blurry = make(carId, "car", [{ ...shots("front")[0], usable: false }, ...shots("rear").map((x) => ({ ...x, index: 2, file: "2.jpg" }))]);
+  assert.deepEqual(orderedPhotos(blurry), [f(2)], "a blurry photo is not shown while a good one exists");
+  assert.equal(orderedPhotos(make(carId, "car", Array.from({ length: 20 }, (_, i) => ({ index: i + 1, file: `${i + 1}.jpg`, shot_type: "other", usable: true })))).length, 12, "at most 12 photos");
+
+  try {
+    await store.createJob(carId);
+    await store.save(carId, make(carId, "car", shots("other", "interior", "front_three_quarter", "front")));
+    const pid = `L-${carId.slice(0, 8)}`;
+    const calls = [];
+    const agent = createSalesAgent({
+      call: async (args) => {
+        calls.push(args);
+        const asked = /show me photos/.test(args.content);
+        return { data: turnData({ reply: asked ? "Here are the photos." : "It is a lovely car.", mentioned_product_ids: [pid], wants_photos: asked }), model: "fake", elapsed_ms: 0, attempts: 1 };
+      },
+    });
+    const { session } = await agent.start("photo-pack", { listingId: carId });
+
+    const quiet = await agent.respond(session.id, "tell me about it");
+    assert.equal(quiet.gallery, null, "no gallery unless photos were asked for");
+    assert.equal(quiet.products[0].image, f(4), "the card shows the front of the car");
+    assert.equal(quiet.products[0].images.length, 4);
+
+    const shown = await agent.respond(session.id, "show me photos");
+    assert.deepEqual(shown.gallery, { product_id: pid, name: "Listing car", price: 1100000, images: [4, 3, 2, 1].map(f) });
+    assert.equal(shown.products.length, 0, "the gallery replaces the plain card for the same product");
+    assert.match(calls.at(-1).system, /"photos":4/, "the model is told how many photos there are");
+    assert.match(calls.at(-1).system, /You CAN show photos/);
+
+    // a product with no photos never gets an empty gallery
+    await store.save(carId, make(carId, "car", []));
+    const none = await agent.respond(session.id, "show me photos");
+    assert.equal(none.gallery, null);
+  } finally {
+    loadProductPacks();
+  }
 });
 
 test("a reply that mentions a percentage while negotiating is rejected (the seller's room stays private)", async () => {
@@ -662,4 +821,132 @@ test("the seller's price is what the chat sells at: the asking price is quoted, 
   } finally {
     loadProductPacks();
   }
+});
+
+test("a chat is about demo products only or live listings only, as chosen when it starts", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const store = await import("../src/store.js");
+  const { listProductSources } = await import("../src/sales/catalog.js");
+
+  const dir = fs.mkdtempSync(path.join(tmp, "packs-"));
+  const base = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../product_packs/terra-demo.json"), "utf8"));
+  fs.writeFileSync(path.join(dir, "both.json"), JSON.stringify({ ...base, id: "both", include_listings: true }));
+  fs.writeFileSync(path.join(dir, "demo-only.json"), JSON.stringify({ ...base, id: "demo-only", include_listings: false }));
+  fs.writeFileSync(path.join(dir, "live-only.json"), JSON.stringify({ ...base, id: "live-only", include_listings: true, products: [] }));
+  loadProductPacks(dir);
+
+  try {
+    const counts = async () => Object.fromEntries((await listProductSources()).map((p) => [p.id, Object.fromEntries(p.sources.map((s) => [s.source, s.products]))]));
+    const before = await counts();
+    assert.ok(before["both"].demo >= 8);
+    assert.deepEqual(Object.keys(before["demo-only"]), ["demo"], "a pack that does not sell uploads has no live option");
+    assert.deepEqual(Object.keys(before["live-only"]), ["live"], "a pack with no sample products has no demo option");
+
+    const listingId = randomUUID();
+    await store.createJob(listingId);
+    await store.save(listingId, {
+      id: listingId, status: "ready", stage: "done", created_at: new Date().toISOString(), details_confirmed: true,
+      seller_input: { city: "Surat", asking_price: null, notes: "", category_hint: null },
+      category: { id: "car", label: "Car" }, images: [],
+      listing: { title: "2018 Honda City", description: "Well kept", highlights: [], keywords: [], asking_price: null, city: "Surat" },
+      pricing: { tiers: { recommended_listing: 520000 } },
+      product: { attributes: {}, fields: {} }, condition: { grade: "good", summary: "", issues: [] },
+      sale: { asking_price: 500000, floor_price: null, floor_input: null },
+    });
+    const after = await counts();
+    assert.equal(after["both"].live, before["both"].live + 1);
+    assert.equal(after["both"].demo, before["both"].demo, "the demo count does not include live listings");
+    assert.equal(after["both"].all, after["both"].demo + after["both"].live, "\"all products\" = the sample products and every live listing, including one listed just now");
+    assert.deepEqual(Object.keys(after["both"]), ["live", "all", "demo"], "live listings come first: that is what the chat opens on, so sample items never answer by default");
+    assert.ok(!("all" in after["demo-only"]) && !("all" in after["live-only"]), "no \"all\" choice when there is only one kind of product");
+
+    // what each chat is shown
+    const productIds = async (source) => (await getProductPack("both", { source })).products.map((p) => p.id);
+    const live = await productIds("live");
+    assert.ok(live.includes(`L-${listingId.slice(0, 8)}`) && live.every((id) => id.startsWith("L-")), "live chat: uploaded listings only");
+    const demo = await productIds("demo");
+    assert.ok(demo.length >= 8 && !demo.some((id) => id.startsWith("L-")));
+    assert.equal((await productIds("all")).length, demo.length + live.length, "no source = both, as before");
+
+    // the choice sticks for the whole chat: a later turn still only sees the chosen products
+    const { call, calls } = scripted(turnData());
+    const agent = createSalesAgent({ call });
+    const demoChat = await agent.start("both", { source: "demo" });
+    const liveChat = await agent.start("both", { source: "live" });
+    assert.equal(demoChat.session.state.source, "demo");
+    assert.equal(liveChat.session.state.source, "live");
+    await agent.respond(demoChat.session.id, "what do you have?");
+    await agent.respond(liveChat.session.id, "what do you have?");
+    const mine = `L-${listingId.slice(0, 8)}`;
+    assert.ok(/CAR-101/.test(calls[0].system) && !calls[0].system.includes(`"id":"L-`), "demo chat: sample products only");
+    assert.ok(calls[1].system.includes(`"id":"${mine}"`) && !/CAR-101/.test(calls[1].system), "live chat: uploaded listings only");
+
+    // starting for a listing is always a live chat; the live source needs a pack that sells uploads
+    assert.equal((await agent.start("both", { listingId })).session.state.source, "live");
+    await assert.rejects(agent.start("demo-only", { source: "live" }), { status: 400 });
+    await assert.rejects(agent.start("both", { source: "everything" }), { status: 400 });
+
+    // a live chat with nothing live to show: the agent is told so and must not invent products
+    const { salesSystem } = await import("../src/sales/prompts.js");
+    const pack = await getProductPack("live-only", { source: "live" });
+    const state = { lead: { name: "", phone: "", visit_time: "", budget: null }, requirements: {}, focus: [] };
+    const prompt = salesSystem({ pack: { ...pack, products: [] }, products: [], overview: [], state, hint: { language: "english" }, script: "latin", decision: null, missing: [] });
+    assert.match(prompt, /Products relevant right now \(0\): none\. There is nothing to sell/);
+  } finally {
+    loadProductPacks();
+  }
+});
+
+test("a visit or contact details are only suggested once the price is settled; condition is described only from the data", async () => {
+  const swift = { id: "CAR-101", name: "Swift", price: 515000, floor: 490000, negotiable: true, status: "available" };
+  const fixed = { id: "CAR-103", name: "Nexon", price: 1120000, floor: 1120000, negotiable: false, status: "available" };
+  assert.match(priceStatusOf(null, { agreed: {} }), /no product under discussion/);
+  assert.match(priceStatusOf(swift, { agreed: {} }), /^NOT SETTLED.*Do not suggest a visit, showroom/);
+  assert.match(priceStatusOf(swift, { agreed: { "CAR-101": 497000 } }), /^AGREED at ₹4,97,000.*you may now suggest the next step/);
+  assert.match(priceStatusOf(fixed, { agreed: {} }), /^FIXED at ₹11,20,000/);
+  assert.match(priceStatusOf({ ...swift, status: "sold" }, { agreed: {} }), /is sold/);
+
+  // the status reaches the prompt, and moves to AGREED on the turn the offer is accepted
+  const { call, calls } = scripted(turnData({ mentioned_product_ids: ["CAR-101"] }));
+  const agent = createSalesAgent({ call });
+  const { session } = await agent.start("terra-demo", { source: "demo" });
+  await agent.respond(session.id, "tell me about the swift");
+  assert.match(calls[0].system, /^PRICE STATUS: NOT SETTLED for "2019 Maruti Swift VXi"/m);
+  assert.match(calls[0].system, /Close only once the price is settled/);
+  assert.match(calls[0].system, /never say "no stains", "no damage"/);
+  await agent.respond(session.id, "ok I will take it at 5.15 lakh");
+  assert.match(calls[1].system, /^PRICE STATUS: AGREED at ₹5,15,000/m);
+
+  // while the price is still being discussed, no instruction asks the agent to bring up a visit
+  const c2 = scripted(turnData({ mentioned_product_ids: ["CAR-101"] }));
+  const a2 = createSalesAgent({ call: c2.call });
+  const s2 = await a2.start("terra-demo", { source: "demo" });
+  for (const m of ["swift for 4.8 lakh", "4.8 lakh", "4.8 lakh", "4.8 lakh", "4.8 lakh"]) await a2.respond(s2.session.id, m);
+  for (const c of c2.calls) {
+    const decision = /NEGOTIATION DECISION[^\n]*/.exec(c.system)?.[0] ?? "";
+    assert.ok(!/visit|see the item|showroom|test ride/i.test(decision.replace(/move to the next step \(visit[^)]*\)/, "").replace(/not about visiting|not bring up visiting|do not bring up visiting/gi, "")), `no visit pitch in: ${decision.slice(0, 120)}`);
+  }
+});
+
+test("a message with no new number ('final offer', 'do you agree?') can restate the standing price without being rejected", async () => {
+  const { call, calls } = scripted(
+    turnData({ reply: "Let me tell you about it.", mentioned_product_ids: ["CAR-101"] }),
+    turnData({ reply: "I can meet you at ₹5,05,000.", mentioned_product_ids: ["CAR-101"] }),
+    turnData({ reply: "My price for you is ₹5,05,000. Does that work for you?", mentioned_product_ids: ["CAR-101"] }),
+    turnData({ reply: "Your ₹4,80,000 is a bit lower than I can do; ₹5,05,000 stands.", mentioned_product_ids: ["CAR-101"] }),
+  );
+  const agent = createSalesAgent({ call });
+  const { session } = await agent.start("terra-demo", { source: "demo" });
+  await agent.respond(session.id, "swift for 4.8 lakh"); // stand
+  await agent.respond(session.id, "4.8 lakh max"); // counter at 5,05,000
+
+  const r = await agent.respond(session.id, "this is my final offer, do you agree?");
+  assert.equal(calls.length, 3, "no retry: the standing price is a known price");
+  assert.ok(!r.degraded && !r.handoff, "not turned into 'let me confirm with the team'");
+  assert.equal(r.reply, "My price for you is ₹5,05,000. Does that work for you?");
+  assert.match(calls[2].system, /So far the customer offered ₹4,80,000 and your current price to them is ₹5,05,000/);
+  assert.match(calls[2].system, /Never describe the price as fixed, final or non-negotiable/);
+
+  const r2 = await agent.respond(session.id, "ok and what about the earlier one"); // restating both known numbers is fine too
+  assert.ok(!r2.degraded);
 });

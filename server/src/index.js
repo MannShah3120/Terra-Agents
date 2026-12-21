@@ -12,7 +12,7 @@ import { effectiveFloor, suggestedAsking, validateSalePrice } from "./salePrice.
 import { sellerFields, validateSellerDetails } from "./sellerDetails.js";
 import * as store from "./store.js";
 import { salesAgent } from "./sales/agent.js";
-import { getProductPack, listProductPacks, loadProductPacks } from "./sales/catalog.js";
+import { getProductPack, listProductSources, loadProductPacks } from "./sales/catalog.js";
 import * as chats from "./sales/sessions.js";
 
 const packs = loadPacks();
@@ -113,15 +113,17 @@ app.post("/api/listings", upload.array("images", config.images.maxCount), wrap(a
 // ---- Sales chat ---------------------------------------------------------------------------------------------------
 // The agent sells whatever the chosen product pack contains (server/product_packs/*.json).
 
-app.get("/api/product-packs", (_req, res) => res.json(listProductPacks()));
+// Each pack with the product sources a chat can be about: demo products and/or live (uploaded) listings, with counts.
+app.get("/api/product-packs", wrap(async (_req, res) => res.json(await listProductSources())));
 
 // Start a chat: returns the session and the opening line (already saved as the first message).
 // Optional listing_id: the uploaded product this chat is about (tracked in chat_sessions.listing_id).
 app.post("/api/chat", wrap(async (req, res) => {
   const listingId = req.body?.listing_id ? String(req.body.listing_id) : null;
-  const started = await salesAgent.start(String(req.body?.pack_id ?? ""), { listingId });
+  // source: "demo" = the pack's sample products only, "live" = uploaded listings only (default: both, as before)
+  const started = await salesAgent.start(String(req.body?.pack_id ?? ""), { listingId, source: req.body?.source ?? "all" });
   if (!started) return res.status(404).json({ error: "Unknown product pack." });
-  res.status(201).json({ session_id: started.session.id, listing_id: started.session.listing_id, opening: started.opening, persona: started.pack.persona, business: started.pack.business.name });
+  res.status(201).json({ session_id: started.session.id, source: started.session.state.source, listing_id: started.session.listing_id, opening: started.opening, persona: started.pack.persona, business: started.pack.business.name });
 }));
 
 app.post("/api/chat/:id/messages", async (req, res, next) => {

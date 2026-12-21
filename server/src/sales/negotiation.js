@@ -18,8 +18,12 @@
  * ("lowball"): the price stays where it is and the round does not advance.
  */
 
+import { config } from "../config.js";
+
 const LADDER = [0, 0.4, 0.75, 1]; // share of the (asking - floor) room given away in round 1, 2, 3, 4+
-const LOWBALL_BELOW = 0.85; // an offer under this share of the floor is not taken as a serious offer
+
+/** How far below the floor an offer can be and still count as "near": a share of the asking price (config.sales.nearMissPct). */
+export const nearBand = (product) => Math.round((product.price * config.sales.nearMissPct) / 100);
 
 /** Round a price UP to a tidy figure so counters look like what a person would say (never below the floor). */
 export function tidyUp(x) {
@@ -57,11 +61,20 @@ export function negotiate(product, offer, round = 0, { agreed = null } = {}) {
 
   const current = ladderPrice(product, round);
   if (offer >= current) return { action: "accept", price: offer, final: true };
-  if (offer < product.floor * LOWBALL_BELOW) return { action: "lowball", price: current, final: current <= product.floor };
+  if (offer < product.floor - nearBand(product)) return { action: "lowball", price: current, final: current <= product.floor };
   if (round === 0) return { action: "stand", price: list, final: false };
 
   const final = current <= product.floor;
   return { action: "counter", price: current, final, repeat: final && round >= LADDER.length };
+}
+
+/**
+ * An offer just under the lowest price: not acceptable by itself, but close enough that the seller may want to decide
+ * for themselves. (Further below it is a lowball and is simply declined; at or above the floor it is within the ladder.)
+ */
+export function nearMiss(product, offer) {
+  if (!product.negotiable || !(product.floor < product.price)) return false;
+  return offer < product.floor && offer >= product.floor - nearBand(product);
 }
 
 /** A price is only treated as an offer when it is in a believable range for the product. */

@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
+import PhotoCarousel from "./PhotoCarousel.jsx";
 
 const LANG = { english: "English", hindi: "Hindi", hinglish: "Hinglish", gujarati: "Gujarati", gujlish: "Gujlish" };
 const SCRIPT = { latin: "English letters", gujarati: "ગુજરાતી", devanagari: "देवनागरी" };
+const SOURCE_LABEL = { all: "all products", demo: "demo products", live: "live listings" };
 const rupees = (n) => `₹${Number(n).toLocaleString("en-IN")}`;
 
 /** Customer-facing chat with the sales agent, plus the business's list of conversations. */
 export default function ChatView({ listing = null }) {
   const [packs, setPacks] = useState([]);
   const [packId, setPackId] = useState("");
+  const [source, setSource] = useState("live"); // live = uploaded listings (default), demo = the pack's sample products, all = both
   const [chat, setChat] = useState(null); // { id, persona, messages: [{role, content, products?}], meta }
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -21,7 +24,10 @@ export default function ChatView({ listing = null }) {
   useEffect(() => {
     api.productPacks().then((p) => {
       setPacks(p);
-      if (p[0]) setPackId((cur) => cur || p[0].id);
+      if (p[0]) {
+        setPackId((cur) => cur || p[0].id);
+        setSource((cur) => (p[0].sources.some((s) => s.source === cur) ? cur : p[0].sources[0]?.source ?? "live"));
+      }
     }).catch((e) => setError(e.message));
     refreshChats();
   }, [refreshChats]);
@@ -39,14 +45,15 @@ export default function ChatView({ listing = null }) {
     const pack = packs.find((p) => p.include_listings);
     if (!pack) return setError("No product pack sells uploaded listings. Set \"include_listings\": true in a pack under server/product_packs.");
     setPackId(pack.id);
-    begin(pack.id, listing.id);
+    setSource("live");
+    begin(pack.id, listing.id, "live");
   }, [listing, packs]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function begin(pack = packId, listingId = null) {
+  async function begin(pack = packId, listingId = null, src = source) {
     setError("");
     try {
-      const s = await api.chatStart(pack, listingId);
-      setChat({ id: s.session_id, persona: s.persona, business: s.business, messages: [{ role: "assistant", content: s.opening }], meta: null });
+      const s = await api.chatStart(pack, listingId, src);
+      setChat({ id: s.session_id, source: s.source, persona: s.persona, business: s.business, messages: [{ role: "assistant", content: s.opening }], meta: null });
       refreshChats();
     } catch (e) {
       setError(e.message);
@@ -58,8 +65,10 @@ export default function ChatView({ listing = null }) {
     try {
       const s = await api.chatGet(id);
       setPackId(s.pack_id);
+      if (SOURCE_LABEL[s.state.source]) setSource(s.state.source);
       setChat({
         id: s.id,
+        source: s.state.source,
         persona: s.persona,
         business: s.business,
         messages: s.messages.map((m) => ({ role: m.role, content: m.content })),
@@ -82,7 +91,7 @@ export default function ChatView({ listing = null }) {
       const r = await api.chatSend(chat.id, message);
       setChat((c) => ({
         ...c,
-        messages: [...c.messages, { role: "assistant", content: r.reply, products: r.products }],
+        messages: [...c.messages, { role: "assistant", content: r.reply, products: r.products, gallery: r.gallery }],
         meta: { language: r.language, script: r.script, stage: r.stage, handoff: r.handoff, lead: r.lead },
       }));
       refreshChats();
@@ -96,17 +105,26 @@ export default function ChatView({ listing = null }) {
   }
 
   const meta = chat?.meta;
+  const selected = packs.find((p) => p.id === packId)?.sources.find((s) => s.source === source);
 
   return (
     <div className="chat-layout">
       <aside className="chat-list">
-        <h3>Product pack</h3>
-        <select value={packId} onChange={(e) => setPackId(e.target.value)}>
-          {packs.map((p) => (
-            <option key={p.id} value={p.id}>{p.label}{p.sample ? " (sample)" : ""} - {p.products} items</option>
-          ))}
+        <h3>Chat about</h3>
+        <select value={`${packId}:${source}`} onChange={(e) => { const [p, s] = e.target.value.split(":"); setPackId(p); setSource(s); }}>
+          {packs.flatMap((p) =>
+            p.sources.map((s) => (
+              <option key={`${p.id}:${s.source}`} value={`${p.id}:${s.source}`}>
+                {s.label} - {p.label} ({s.products})
+              </option>
+            )),
+          )}
         </select>
-        <button className="btn primary full" style={{ marginTop: 8 }} disabled={!packId} onClick={() => begin()}>+ New chat</button>
+        <button className="btn primary full" style={{ marginTop: 8 }} disabled={!packId || selected?.products === 0} onClick={() => begin()}>+ New chat</button>
+        {chat && SOURCE_LABEL[chat.source] && chat.source !== source && (
+          <p className="muted small">The open chat is about {SOURCE_LABEL[chat.source]}. Press <strong>+ New chat</strong> to chat about {SOURCE_LABEL[source]}.</p>
+        )}
+        {selected?.products === 0 && <p className="muted small">No confirmed live listings yet. Upload and confirm a listing first.</p>}
 
         <h3>Conversations <span className="count">{chats.length}</span></h3>
         {chats.length === 0 && <p className="muted small">None yet.</p>}
@@ -117,6 +135,7 @@ export default function ChatView({ listing = null }) {
               <span className="muted small">
                 {c.lead.phone ? `${c.lead.phone} · ` : ""}{c.stage}{c.language ? ` · ${LANG[c.language]}` : ""}
                 {c.handoff && <span className="pill warn small-pill">wants a person</span>}
+                {c.seller_alerts?.length > 0 && <span className="pill warn small-pill">close offer {rupees(c.seller_alerts[0].offer)}</span>}
               </span>
             </span>
           </button>
@@ -138,6 +157,7 @@ export default function ChatView({ listing = null }) {
           <>
             <div className="chat-head">
               <strong>{chat.persona?.name}</strong> <span className="muted">· {chat.business}</span>
+              {SOURCE_LABEL[chat.source] && <span className={`pill ${chat.source === "live" ? "conf-high" : ""}`} style={{ textTransform: "capitalize" }}>{SOURCE_LABEL[chat.source]}</span>}
               {meta?.language && <span className="pill">{LANG[meta.language]} · {SCRIPT[meta.script]}</span>}
               {meta?.stage && <span className="pill">{meta.stage}</span>}
               {meta?.handoff && <span className="pill warn">wants a person</span>}
@@ -148,6 +168,7 @@ export default function ChatView({ listing = null }) {
               {chat.messages.map((m, i) => (
                 <div key={i} className={`bubble-row ${m.role}`}>
                   <div className={`bubble ${m.role}`}>{m.content}</div>
+                  {m.gallery && <PhotoCarousel title={m.gallery.name} subtitle={rupees(m.gallery.price)} images={m.gallery.images} />}
                   {m.products?.length > 0 && (
                     <div className="cards">
                       {m.products.map((p) => (

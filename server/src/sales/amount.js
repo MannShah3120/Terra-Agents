@@ -9,7 +9,7 @@ import { normalizeDigits } from "./language.js";
 // Unit words in Gujarati / Hindi script and common spellings in English letters -> a unit parsePrice() understands.
 const UNIT_WORDS = [
   [/(?:કરોડ|करोड़|करोड|karod|crore)s?/giu, "crore"],
-  [/(?:લાખ|लाख|lakh|lakhs|lac|lacs)/giu, "lakh"],
+  [/(?:લાખ|लाख|lakh|lakhs|lac|lacs|lpa)/giu, "lakh"],
   [/(?:હજાર|हज़ार|हजार|hajar|hazar|hazaar|thousand)/giu, "thousand"],
 ];
 

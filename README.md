@@ -152,6 +152,16 @@ entered as an amount or as a percentage below the asking price (`PUT /api/listin
 (a pack's `listing_defaults.max_discount_pct` overrides that). A lowest price equal to the asking price makes it a fixed
 price. The seller can open a buyer chat for the listing straight from that card (the pack needs `"include_listings": true`).
 
+**Offers near the lowest price.** Code decides what to do with an offer; the model only words it. An offer far below the lowest price is declined politely
+(the chat never hands over to a person for it). One that the buyer holds just under the lowest price (within `NEGOTIATION_NEAR_MISS_PCT`, default 5, as a % of the asking
+price) tells the buyer the seller will look at it and raises an alert for the seller: a "close offer" pill in the chat list, a banner on the listing, and `seller_alerts` on
+`GET /api/chats` and `GET /api/listings/:id/chats`. These numbers live in config only, never in a prompt, and the alert never contains the lowest price.
+
+**All, demo or live.** The Sales chat picker offers, for each pack, *Live listings* (confirmed uploads only; the default), *All products* (sample items plus every confirmed upload; the catalogue is re-read on every message, so something listed mid-chat is found too) and *Demo products* (the pack's own sample items). Live listings and
+All products need `"include_listings": true` in the pack. A chat only ever sees the source it was started with
+(`POST /api/chat {pack_id, source: "demo"|"live"}`; no `source` = both, as before; a chat started for a `listing_id` is live).
+`GET /api/product-packs` lists each pack with its sources and item counts.
+
 API: `GET /api/product-packs`, `POST /api/chat {pack_id}` (returns the opening line), `POST /api/chat/:id/messages {message}`,
 `GET /api/chat/:id`, `GET /api/chats` (conversations with lead name / phone / visit time / hand-off).
 `POST /api/chat` also takes an optional `listing_id` (an uploaded product from the photo flow, when the pack has

@@ -13,7 +13,7 @@ import { query, transaction } from "../db.js";
 
 const ID = /^[0-9a-f-]{36}$/;
 
-export async function createSession(packId, opening, { listingId = null, focus = [] } = {}) {
+export async function createSession(packId, opening, { listingId = null, focus = [], source = "all" } = {}) {
   const now = new Date().toISOString();
   const session = {
     id: randomUUID(),
@@ -25,12 +25,14 @@ export async function createSession(packId, opening, { listingId = null, focus =
     state: {
       language: null, // english | hindi | hinglish | gujarati | gujlish
       script: null, // latin | gujarati | devanagari
+      source, // which products this chat is about: demo | live | all (see catalog.getProductPack)
       stage: "greeting",
       lead: { name: "", phone: "", visit_time: "", budget: null },
       requirements: {}, // answers to the pack's qualifying questions
       focus, // product ids under discussion, most recent last
       rounds: {}, // product id -> how many times the customer has been countered
       agreed: {}, // product id -> price both sides settled on
+      seller_alerts: {}, // product id -> an offer just under the seller's lowest price, for the seller to look at (see agent.js)
       handoff: false, // the customer needs a person (or the agent could not give a verified answer)
     },
   };
@@ -129,7 +131,7 @@ export async function listSessions({ listingId = null } = {}) {
   if (listingId && !ID.test(listingId)) return [];
   const { rows } = await query(
     `SELECT c.id, c.pack_id, c.listing_id, c.created_at, c.updated_at, c.message_count, c.listing_count, c.language, c.script, c.stage, c.handoff,
-            c.lead_name, c.lead_phone, c.lead_visit_time, c.lead_budget, c.state->'focus' AS focus,
+            c.lead_name, c.lead_phone, c.lead_visit_time, c.lead_budget, c.state->'focus' AS focus, c.state->'seller_alerts' AS seller_alerts,
             (SELECT left(content, 120) FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user' ORDER BY seq DESC LIMIT 1) AS last_customer_message
        FROM chat_sessions c
       WHERE $1::uuid IS NULL
@@ -152,6 +154,7 @@ export async function listSessions({ listingId = null } = {}) {
     handoff: r.handoff,
     lead: { name: r.lead_name, phone: r.lead_phone, visit_time: r.lead_visit_time, budget: r.lead_budget },
     focus: r.focus ?? [],
+    seller_alerts: Object.values(r.seller_alerts ?? {}), // offers just under the lowest price, newest data per product
     last_customer_message: r.last_customer_message,
   }));
 }

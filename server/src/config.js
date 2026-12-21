@@ -31,6 +31,9 @@ export const config = {
     maxTokens: 1500,
     // How far below the asking price the agent may go for an uploaded listing when the seller did not set a lowest price.
     defaultDiscountPct: Math.min(50, num(process.env.LISTING_DEFAULT_DISCOUNT_PCT, 10)),
+    // How far BELOW the seller's lowest price (as a % of the asking price) an offer may still be worth the seller's attention.
+    // Inside that band the seller is alerted; further below it the offer is simply declined. Kept here, never in a prompt.
+    nearMissPct: Math.min(50, num(process.env.NEGOTIATION_NEAR_MISS_PCT, 5)),
   },
 
   // Skip real LLM calls and return schema-shaped fake data (UI / plumbing tests).

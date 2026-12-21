@@ -81,7 +81,8 @@ export default function ListingView({ id, onChanged, onChat }) {
         </div>
       )}
 
-      <SalePrice data={data} onSaved={() => setRound((r) => r + 1)} onChat={onChat} />
+      <OfferAlerts id={data.id} />
+      <SalePrice data={data} onSaved={() => setRound((r) => r + 1)} onChat={onChat} onReview={() => setTab("details")} />
 
       <nav className="tabs">
         {tabs.map(([k, label]) => (
@@ -154,11 +155,44 @@ function ListingTab({ data }) {
 }
 
 /**
+ * Buyers who are holding at a price just under the seller's lowest. The chat declines such offers by itself, but this close the
+ * seller may want to decide: lowering the lowest price below (and telling the buyer) closes the deal. Far lower offers are not shown.
+ */
+function OfferAlerts({ id }) {
+  const [alerts, setAlerts] = useState([]);
+  useEffect(() => {
+    let stop = false;
+    const load = () =>
+      api.listingChats(id).then((chats) => {
+        if (stop) return;
+        setAlerts(chats.flatMap((c) => c.seller_alerts.filter((a) => a.listing_id === id).map((a) => ({ ...a, lead: c.lead, chat: c.id }))));
+      }).catch(() => {});
+    load();
+    const t = setInterval(load, 15000);
+    return () => { stop = true; clearInterval(t); };
+  }, [id]);
+  if (!alerts.length) return null;
+  return (
+    <div className="alert warn">
+      <strong>{alerts.length === 1 ? "A buyer is" : `${alerts.length} buyers are`} just under your lowest price.</strong>
+      <ul>
+        {alerts.map((a) => (
+          <li key={a.chat}>
+            Offered {inr(a.offer)} (asking {inr(a.listed)}){a.lead?.name ? ` - ${a.lead.name}` : ""}{a.lead?.phone ? `, ${a.lead.phone}` : ""}
+          </li>
+        ))}
+      </ul>
+      <span className="small">The chat has told them its best price. To accept, lower "Lowest price" below and contact the buyer.</span>
+    </div>
+  );
+}
+
+/**
  * The seller's price for buyers, set once the photos are read: the asking price (pre-filled from the market recommendation) and,
  * optionally, the lowest price they would accept - an amount or a percentage below the asking price. The chat never tells buyers
  * the lowest price; without one it goes at most a default percentage below the asking price.
  */
-function SalePrice({ data, onSaved, onChat }) {
+function SalePrice({ data, onSaved, onChat, onReview }) {
   const saved = data.sale;
   const start = saved?.asking_price ?? data.sale_defaults?.asking_price ?? "";
   const [asking, setAsking] = useState(start ? String(start) : "");
@@ -224,6 +258,12 @@ function SalePrice({ data, onSaved, onChat }) {
           </span>
         </label>
       </div>
+      {!data.details_confirmed && (
+        <div className="alert warn">
+          <strong>Buyers can't chat about this listing yet.</strong> The {data.seller_fields.map((f) => f.label.toLowerCase()).join(", ")} must be confirmed first. Your price is saved either way.{" "}
+          <button type="button" className="link" onClick={onReview}>Review and confirm details</button>
+        </div>
+      )}
       {lowest > 0 && <p className="muted small">The chat will not agree to less than <strong>{inr(lowest)}</strong>.</p>}
       {error && <div className="alert bad">{error}</div>}
       <button className="btn primary" disabled={busy || !String(asking).trim() || (!dirty && !!saved)}>{busy ? "Saving…" : saved ? "Update price" : "Save price"}</button>
