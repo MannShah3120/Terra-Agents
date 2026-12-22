@@ -2,9 +2,9 @@ import { config } from "../config.js";
 import { callJson } from "../llm.js";
 import { findAmounts, findPhone } from "./amount.js";
 import { getProductPack, openingMessage, productCard, SOURCES } from "./catalog.js";
-import { detectScript, languageHint, replyLanguageProblem, replyMatchesScript, safeMessage } from "./language.js";
+import { detectScript, languageHint, normalizeDigits, replyLanguageProblem, replyMatchesScript, safeMessage } from "./language.js";
 import { negotiate, nearMiss, plausibleOffer } from "./negotiation.js";
-import { salesSystem, turnContent, turnSchema } from "./prompts.js";
+import { offerSchema, offerSystem, salesSystem, turnContent, turnSchema } from "./prompts.js";
 import { namedProducts, overview, shortlist } from "./search.js";
 import * as sessions from "./sessions.js";
 
@@ -59,6 +59,7 @@ export function createSalesAgent({ call = callJson } = {}) {
     if (session.messages.length >= config.sales.maxMessagesPerChat) throw httpError(429, "This chat is very long. Please start a new one.");
 
     const state = structuredClone(session.state);
+    state.lowballs ??= {}; // product id -> how many far-too-low offers the customer made
     const script = detectScript(message, state.script ?? "latin");
     const hint = languageHint(message, state.language);
     const byId = new Map(pack.products.map((p) => [p.id, p]));
@@ -73,8 +74,13 @@ export function createSalesAgent({ call = callJson } = {}) {
 
     let decision = null;
     let decisionPrice = null;
-    const amounts = findAmounts(message);
+    let amounts = findAmounts(message);
     const focused = named.length > 1 ? null : byId.get(state.focus.at(-1));
+    // A price written in a way the parser does not know ("9lap"): the model reads it, and code checks the result against the message.
+    if (!amounts.length && focused?.status === "available" && focused.negotiable) {
+      const offer = await readOffer(call, { message, product: focused, phone });
+      if (offer) amounts = [offer];
+    }
     if (amounts.length && focused && focused.status === "available") {
       const offer = amounts.find((a) => plausibleOffer(focused, a));
       if (offer) {
@@ -86,6 +92,12 @@ export function createSalesAgent({ call = callJson } = {}) {
           delete state.seller_alerts?.[focused.id]; // settled: nothing left for the seller to decide
         }
         if (d.action === "stand" || d.action === "counter") state.rounds[focused.id] = round + 1;
+        // A first offer far too low is simply declined. A customer who keeps coming back with one is serious about bargaining,
+        // so from the second time on the seller starts to move down the ladder like with any other offer (still never below the floor).
+        if (d.action === "lowball") {
+          const times = (state.lowballs[focused.id] = (state.lowballs[focused.id] ?? 0) + 1);
+          if (times >= 2) state.rounds[focused.id] = round + 1;
+        }
         // Remembered between messages: what the customer last offered and the price we stand at, so a reply that just
         // restates it ("so, do you agree?") is not mistaken for an invented price.
         (state.negotiation ??= {})[focused.id] = { offer, price: d.price };
@@ -181,6 +193,25 @@ export function createSalesAgent({ call = callJson } = {}) {
   }
 
   return { start, respond };
+}
+
+/**
+ * The price in a message the amount parser found nothing in. Only asked when a number-like thing is there at all, and the
+ * answer is used only if it is believable for the product and its digits really are in the message (so it cannot be invented).
+ */
+async function readOffer(call, { message, product, phone }) {
+  const digits = normalizeDigits(message).replace(phone ? /[\d\s+-]{10,}/ : /$^/, " ");
+  if (!/\d/.test(digits)) return null;
+  try {
+    const out = await call({ step: "offer", system: offerSystem(product), history: [], content: turnContent(message), schema: offerSchema, profile: "structured", maxTokens: 200 });
+    const n = Math.round(Number(out.data?.offer_rupees));
+    if (!Number.isFinite(n) || !plausibleOffer(product, n)) return null;
+    const significant = String(n).replace(/0+$/, "");
+    return normalizeDigits(message).replace(/[,.\s]/g, "").includes(significant) ? n : null;
+  } catch (err) {
+    console.warn("[sales] could not read an offer:", err.message);
+    return null;
+  }
 }
 
 /** What chat_session_products records about a product. */
@@ -296,7 +327,8 @@ export const salesAgent = createSalesAgent({ call: (args) => (config.mock ? mock
 
 // ---- mock mode: a plausible fixed reply, no network ----------------------------------------------------------------
 
-function mockTurn({ system }) {
+function mockTurn({ system, schema }) {
+  if (schema === offerSchema) return { data: { offer_rupees: 0 }, model: "mock", elapsed_ms: 0, attempts: 1 };
   const first = /"id":"([^"]+)","name":"([^"]+)"/.exec(system);
   const script = /Gujarati script/.test(system) ? "gujarati" : /Devanagari/.test(system) ? "devanagari" : "latin";
   const reply = { gujarati: "(ડેમો) નમસ્તે! તમે શું શોધી રહ્યા છો?", devanagari: "(डेमो) नमस्ते! आप क्या ढूँढ रहे हैं?", latin: first ? `(demo) I'd suggest the ${first[2]}. Want the details?` : "(demo) Hi! What are you looking for?" }[script];
