@@ -15,6 +15,7 @@ const { loadProductPacks, getProductPack, listingToProduct, productCard } = awai
 const { shortlist, namedProducts, overview } = await import("../src/sales/search.js");
 const { createSalesAgent, missingQuestions, priceStatusOf } = await import("../src/sales/agent.js");
 const { createCaller } = await import("../src/llm.js");
+const { assess, dealState } = await import("../src/sales/leads.js");
 const { turnSchema } = await import("../src/sales/prompts.js");
 const sessions = await import("../src/sales/sessions.js");
 const { loadPacks } = await import("../src/packs.js");
@@ -281,7 +282,7 @@ test("callJson puts earlier chat turns between the system prompt and the new mes
   let seen;
   const call = createCaller(async (messages) => {
     seen = messages;
-    return JSON.stringify({ reply: "hi", language: "english", script: "latin", switch_requested: false, stage: "greeting", mentioned_product_ids: [], customer_name: "", requirements: [], visit_time: "", wants_human: false, wants_photos: false });
+    return JSON.stringify({ reply: "hi", language: "english", script: "latin", switch_requested: false, stage: "greeting", mentioned_product_ids: [], customer_name: "", requirements: [], visit_time: "", wants_human: false, wants_photos: false, buyer_stance: "engaged" });
   });
   await call({ step: "chat", system: "S", history: [{ role: "assistant", content: "A1" }, { role: "user", content: "U1" }], content: "U2", schema: turnSchema });
   assert.deepEqual(seen.map((m) => m.role), ["system", "assistant", "user", "user"]);
@@ -302,6 +303,7 @@ const turnData = (over = {}) => ({
   visit_time: "",
   wants_human: false,
   wants_photos: false,
+  buyer_stance: "engaged",
   ...over,
 });
 
@@ -412,6 +414,50 @@ test("the best price is said once and then only repeated; a lowball is not a rou
   assert.match(calls.at(-1).system, /stay with the agreed ₹4,90,000/);
   // every instruction forbids talking about percentages / room
   assert.ok(calls.filter((c) => /NEGOTIATION DECISION/.test(c.system)).every((c) => /Never mention a percentage/.test(c.system)));
+});
+
+test("an agreed price stops counting as a deal once the buyer pushes back or walks away, and comes back if they take it again", async () => {
+  const swift = (over) => turnData({ reply: "Sure.", mentioned_product_ids: ["CAR-101"], stage: "negotiating", ...over });
+  const { call } = scripted(
+    swift({}),
+    swift({}),
+    swift({ buyer_stance: "pushing_on_price" }),
+    swift({ buyer_stance: "pushing_on_price" }),
+    swift({ buyer_stance: "walking_away" }),
+    swift({ buyer_stance: "engaged" }),
+  );
+  const agent = createSalesAgent({ call });
+  const { session } = await agent.start("terra-demo");
+  const say = async (m) => {
+    await agent.respond(session.id, m);
+    const state = (await sessions.getSession(session.id)).state;
+    return { state, ...dealState(state, "CAR-101"), est: assess({ state, productId: "CAR-101", listedPrice: 515000, userMessages: 5, lastCustomerAt: new Date() }) };
+  };
+
+  await say("tell me about the swift");
+  const agreed = await say("ok 5.15 lakh, I take it");
+  assert.equal(agreed.agreed, 515000);
+  assert.equal(agreed.est.status, "deal_agreed", "a price agreed and not walked back is a deal");
+
+  // the chat that prompted this: "reduce it" with no number, twice, then "I am out then good bye"
+  const reduce1 = await say("reduce it");
+  assert.equal(reduce1.reopened, true);
+  assert.equal(reduce1.agreed, 515000, "the agent keeps holding the agreed price");
+  assert.notEqual(reduce1.est.status, "deal_agreed");
+  assert.ok(reduce1.est.likelihood < 93);
+  assert.ok(reduce1.est.reasons.some((r) => r.effect === "down" && /lower price again/.test(r.text)));
+
+  await say("reduce it");
+  const out = await say("i am out then good bye");
+  assert.equal(out.withdrawn, true);
+  assert.equal(out.est.status, "not_interested");
+  assert.equal(out.est.tone, "red");
+  assert.ok(out.est.likelihood <= 12);
+
+  // they come back and take the price: the deal is back
+  const back = await say("ok fine, 5.15 lakh");
+  assert.equal(back.withdrawn, false);
+  assert.equal(back.est.status, "deal_agreed");
 });
 
 test("a price just under the lowest alerts the seller; a far-too-low one is declined without any alert or hand-off", async () => {

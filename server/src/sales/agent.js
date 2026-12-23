@@ -74,6 +74,7 @@ export function createSalesAgent({ call = callJson } = {}) {
 
     let decision = null;
     let decisionPrice = null;
+    let accepted = false; // the customer took a price in this very message
     let amounts = findAmounts(message);
     const focused = named.length > 1 ? null : byId.get(state.focus.at(-1));
     // A price written in a way the parser does not know ("9lap"): the model reads it, and code checks the result against the message.
@@ -88,7 +89,9 @@ export function createSalesAgent({ call = callJson } = {}) {
         const d = negotiate(focused, offer, round, { agreed: state.agreed[focused.id] ?? null });
         decisionPrice = d.price;
         if (d.action === "accept") {
+          accepted = true;
           state.agreed[focused.id] = d.price;
+          clearDoubts(state, focused.id); // they are taking the price: whatever they said before about walking away or reopening is over
           delete state.seller_alerts?.[focused.id]; // settled: nothing left for the seller to decide
         }
         if (d.action === "stand" || d.action === "counter") state.rounds[focused.id] = round + 1;
@@ -164,6 +167,7 @@ export function createSalesAgent({ call = callJson } = {}) {
       state.handoff = true;
       if (!degraded) state.stage = "handoff";
     }
+    if (focused) recordStance(state, focused.id, d.buyer_stance, { fresh: accepted });
     const mentioned = unique(d.mentioned_product_ids.filter((id) => byId.has(id)));
     // Photos: the model decides whether the customer asked for them; code decides which product and that it really has photos.
     const photoProduct = d.wants_photos ? byId.get(mentioned.length === 1 ? mentioned[0] : state.focus.at(-1)) : null;
@@ -212,6 +216,24 @@ async function readOffer(call, { message, product, phone }) {
     console.warn("[sales] could not read an offer:", err.message);
     return null;
   }
+}
+
+function clearDoubts(state, id) {
+  delete state.withdrawn?.[id];
+  delete state.reopened?.[id];
+}
+
+/**
+ * What the customer's latest message says about the deal, kept per product so the seller's view can tell a price that still
+ * stands from one the buyer has walked back from. The agreed price itself is left alone: the agent keeps holding it.
+ * A fresh acceptance this turn wins over the model's reading of the same message.
+ */
+export function recordStance(state, id, stance, { fresh = false } = {}) {
+  if (fresh) return;
+  if (stance === "walking_away") (state.withdrawn ??= {})[id] = true;
+  else if (stance === "pushing_on_price") {
+    if (state.agreed?.[id] != null) (state.reopened ??= {})[id] = true;
+  } else clearDoubts(state, id); // engaged again: they are back in the conversation
 }
 
 /** What chat_session_products records about a product. */
@@ -333,7 +355,7 @@ function mockTurn({ system, schema }) {
   const script = /Gujarati script/.test(system) ? "gujarati" : /Devanagari/.test(system) ? "devanagari" : "latin";
   const reply = { gujarati: "(ડેમો) નમસ્તે! તમે શું શોધી રહ્યા છો?", devanagari: "(डेमो) नमस्ते! आप क्या ढूँढ रहे हैं?", latin: first ? `(demo) I'd suggest the ${first[2]}. Want the details?` : "(demo) Hi! What are you looking for?" }[script];
   return {
-    data: { reply, language: script === "gujarati" ? "gujarati" : script === "devanagari" ? "hindi" : "english", script, switch_requested: false, stage: "discovery", mentioned_product_ids: first ? [first[1]] : [], customer_name: "", requirements: [], visit_time: "", wants_human: false, wants_photos: false },
+    data: { reply, language: script === "gujarati" ? "gujarati" : script === "devanagari" ? "hindi" : "english", script, switch_requested: false, stage: "discovery", mentioned_product_ids: first ? [first[1]] : [], customer_name: "", requirements: [], visit_time: "", wants_human: false, wants_photos: false, buyer_stance: "engaged" },
     model: "mock",
     elapsed_ms: 0,
     attempts: 1,

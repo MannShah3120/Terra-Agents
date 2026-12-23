@@ -220,7 +220,7 @@ export async function listBuyers({ userId, listingId = null, sessionId = null, n
       id: r.id,
       listing_id: pick?.listing_id ?? r.listing_id,
       product: pick
-        ? { listing_id: pick.listing_id, product_id: productId, title: pick.title, price: pick.sale_price, cover: pickCover(pick.images), agreed_price: pick.agreed_price ?? state.agreed?.[productId] ?? null, others: mine.length - 1 }
+        ? { listing_id: pick.listing_id, product_id: productId, title: pick.title, price: pick.sale_price, cover: pickCover(pick.images), agreed_price: state.withdrawn?.[productId] ? null : (pick.agreed_price ?? state.agreed?.[productId] ?? null), others: mine.length - 1 }
         : null,
       created_at: r.created_at.toISOString(),
       updated_at: r.updated_at.toISOString(),

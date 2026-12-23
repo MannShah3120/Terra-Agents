@@ -43,6 +43,7 @@ After signing in the home page has two cards:
   *Description* and *Interested buyers* (`#/listings/<id>/buyers`); *Price & details* opens the editor for the asking / lowest price and confirming details.
 - **My chats**: every buyer across all listings. Each buyer card has a status and a buying chance (green 65%+, yellow 35-64%, red below 35%).
   The number is an instant estimate from chat signals (`assess()` in `server/src/sales/leads.js`: agreed price, offers, contact details, how recently they wrote).
+  An agreed price only counts while the buyer holds to it: the chat model reports each message's `buyer_stance`, and a buyer who asks for less after agreeing, or says they are out, is no longer shown as "Deal agreed".
   The small **AI** button reads the whole chat with the model and shows a summary, what the buyer wants, concerns, next steps and its own status and percentage;
   that reading is saved (`chat_insights`) and used on the card from then on. The seller's lowest price is never sent to the model.
 

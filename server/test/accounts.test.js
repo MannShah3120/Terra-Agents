@@ -10,7 +10,7 @@ const { teardown } = await import("./dbEnv.js");
 const { query } = await import("../src/db.js");
 const { authRouter, requireUser, hashPassword, verifyPassword, validateSignup } = await import("../src/auth.js");
 const { pickCover } = await import("../src/cover.js");
-const { assess, toneOf, tidyInsight, generateInsight, insightSchema, STATUSES } = await import("../src/sales/leads.js");
+const { assess, dealState, toneOf, tidyInsight, generateInsight, insightSchema, STATUSES } = await import("../src/sales/leads.js");
 const store = await import("../src/store.js");
 const sessions = await import("../src/sales/sessions.js");
 
@@ -191,6 +191,25 @@ test("estimate: an agreed price is green and near-certain; a near miss is flagge
   assert.ok(lowball.reasons.some((r) => r.effect === "down" && /far below/.test(r.text)));
 });
 
+test("estimate: an agreed price the buyer walked back from is not a deal", () => {
+  const args = { productId: PID, listedPrice: 100000, userMessages: 6, lastCustomerAt: ago(0), now };
+  const lead = { lead: {}, focus: [PID], agreed: { [PID]: 95000 }, negotiation: { [PID]: { offer: 95000, price: 95000 } } };
+
+  const reopened = assess({ ...args, state: { ...lead, reopened: { [PID]: true } } });
+  assert.equal(reopened.status, "negotiating");
+  assert.ok(reopened.likelihood < 93);
+
+  const out = assess({ ...args, state: { ...lead, reopened: { [PID]: true }, withdrawn: { [PID]: true } } });
+  assert.equal(out.status, "not_interested");
+  assert.equal(out.tone, "red");
+  assert.match(out.reasons[0].text, /out.*95,000/);
+
+  // a withdrawn flag on a chat with no agreement still shows as not interested
+  assert.equal(assess({ ...args, state: { lead: {}, focus: [PID], withdrawn: { [PID]: true } } }).status, "not_interested");
+  // a stale reopened flag without an agreement means nothing
+  assert.equal(dealState({ reopened: { [PID]: true } }, PID).reopened, false);
+});
+
 test("a chat with no product and no state does not break the estimate", () => {
   const a = assess({ state: {}, productId: null, userMessages: 0 });
   assert.ok(a.likelihood >= 3 && a.likelihood <= 97);
@@ -208,8 +227,12 @@ test("the AI's reading is tidied, and code owns what a model may not decide", ()
   assert.equal(loose.buyer_wants[1].length, 220);
   assert.equal(loose.next_steps.length, 3);
 
-  const settled = tidyInsight({ ...raw, status: "interested", likelihood: 20 }, { agreed: true });
-  assert.deepEqual([settled.status, settled.likelihood], ["deal_agreed", 90]);
+  // an agreed price no longer overrides the model: its own reading stands
+  const reading = tidyInsight({ ...raw, status: "interested", likelihood: 20 }, { firm: true });
+  assert.deepEqual([reading.status, reading.likelihood], ["interested", 20]);
+  assert.equal(tidyInsight({ ...raw, status: "deal_agreed", likelihood: 92 }, { firm: true }).status, "deal_agreed");
+  // ...except that a deal the buyer walked back from is never reported as agreed
+  assert.equal(tidyInsight({ ...raw, status: "deal_agreed", likelihood: 92 }, { firm: false, withdrawn: true }).status, "not_interested");
   assert.equal(tidyInsight({ ...raw, status: "made-up" }).status, "exploring");
   assert.deepEqual(Object.keys(STATUSES).includes("deal_agreed"), true);
 });
@@ -236,6 +259,26 @@ test("generateInsight sends the transcript and the facts, never the lowest price
   assert.match(seen.content, /Asking price: ₹9,00,000/);
   assert.match(seen.content, /latest offer: ₹8,00,000/);
   assert.doesNotMatch(seen.content + seen.system, /floor|lowest price/i);
+});
+
+test("generateInsight tells the model when an agreed price was walked back, and does not force 90% on its answer", async () => {
+  let seen;
+  const call = async (args) => {
+    seen = args;
+    return { model: "fake", data: { summary: "Agreed then left.", buyer_wants: [], concerns: ["Price"], price_talk: "Agreed 11 lakh, asked for less, then left.", next_steps: [], status: "deal_agreed", likelihood: 8, why: ["Said they are out"] } };
+  };
+  const state = { lead: {}, agreed: { [PID]: 1100000 }, reopened: { [PID]: true }, withdrawn: { [PID]: true } };
+  const out = await generateInsight({
+    messages: [{ role: "user", content: "reduce it" }, { role: "user", content: "i am out then good bye" }],
+    product: { title: "2021 MG Hector", price: 1100000 },
+    state,
+    productId: PID,
+    assessment: assess({ state, productId: PID, listedPrice: 1100000, userMessages: 2 }),
+    call,
+  });
+  assert.match(seen.content, /agreed in the chat, but the buyer then said they are out/);
+  assert.equal(out.insight.likelihood, 8, "the model's number is kept");
+  assert.equal(out.insight.status, "not_interested", "and it cannot call a walked-away deal agreed");
 });
 
 // ---- the seller's buyers, from the database --------------------------------------------------------------------------

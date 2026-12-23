@@ -5,12 +5,15 @@ import { LANGUAGES, SCRIPTS, describeLanguage } from "./language.js";
  * (from the product pack), so this file is the same for every business.
  */
 
+/** How the customer's latest message stands on the deal. Code uses it to tell the seller whether an agreed price still holds. */
+export const STANCES = ["engaged", "pushing_on_price", "walking_away"];
+
 export const STAGES = ["greeting", "discovery", "recommending", "answering", "negotiating", "closing", "handoff"];
 
 export const turnSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["reply", "language", "script", "switch_requested", "stage", "mentioned_product_ids", "customer_name", "requirements", "visit_time", "wants_human", "wants_photos"],
+  required: ["reply", "language", "script", "switch_requested", "stage", "mentioned_product_ids", "customer_name", "requirements", "visit_time", "wants_human", "wants_photos", "buyer_stance"],
   properties: {
     reply: { type: "string" },
     language: { type: "string", enum: LANGUAGES },
@@ -31,6 +34,7 @@ export const turnSchema = {
     visit_time: { type: "string" },
     wants_human: { type: "boolean" },
     wants_photos: { type: "boolean" },
+    buyer_stance: { type: "string", enum: STANCES },
   },
 };
 
@@ -157,7 +161,8 @@ OUTPUT FIELDS
 - requirements: answers learned THIS turn to the STILL TO LEARN keys, as {key, value}; empty if none.
 - visit_time: the time the customer gave for visiting/calling, else "".
 - wants_photos: true only when the customer asked to see photos or pictures of a product in DATA that has photos.
-- wants_human: true if the customer asks for a person or you could not answer something they need.`;
+- wants_human: true if the customer asks for a person or you could not answer something they need.
+- buyer_stance: how the customer's LATEST message stands on buying this item. "walking_away" when they say they are leaving or no longer want it ("I am out", "forget it", "not interested", "bye" after a price disagreement). "pushing_on_price" when they ask for a lower price or the last price without a new number ("reduce it", "last price?"), or ask to reopen a price already settled. Otherwise "engaged" (questions, interest, agreeing, small talk).`;
 }
 
 const compact = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v));
