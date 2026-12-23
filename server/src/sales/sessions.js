@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { pickCover } from "../cover.js";
 import { query, transaction } from "../db.js";
+import { assess, effectiveAssessment } from "./leads.js";
 
 /**
  * Saved conversations (Postgres):
@@ -157,6 +159,99 @@ export async function listSessions({ listingId = null } = {}) {
     seller_alerts: Object.values(r.seller_alerts ?? {}), // offers just under the lowest price, newest data per product
     last_customer_message: r.last_customer_message,
   }));
+}
+
+// ---- the seller's view of their buyers ---------------------------------------------------------------------------------
+
+const productIdOf = (listingId) => `L-${listingId.slice(0, 8)}`; // the id catalog.listingToProduct gives an uploaded listing
+
+/**
+ * The chats about this seller's listings in which the buyer actually wrote (a chat that only holds the greeting is not a buyer).
+ * Each comes with the listing it is mainly about, the price talk so far, and an assessment: how likely the buyer is to buy.
+ * `listingId` narrows to one listing; `sessionId` to one chat. Newest activity first.
+ */
+export async function listBuyers({ userId, listingId = null, sessionId = null, now = Date.now() }) {
+  if ((listingId && !ID.test(listingId)) || (sessionId && !ID.test(sessionId))) return [];
+  const { rows } = await query(
+    `SELECT c.id, c.listing_id, c.created_at, c.updated_at, c.message_count, c.language, c.stage, c.handoff, c.state,
+            (SELECT count(*)::int FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user') AS user_messages,
+            (SELECT left(content, 160) FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user' ORDER BY seq DESC LIMIT 1) AS last_customer_message,
+            (SELECT max(created_at) FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user') AS last_customer_at,
+            i.data AS insight_data, i.message_count AS insight_messages
+       FROM chat_sessions c
+       LEFT JOIN chat_insights i ON i.session_id = c.id
+      WHERE ($3::uuid IS NULL OR c.id = $3)
+        AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user')
+        AND NOT COALESCE((c.state->>'preview')::boolean, false) -- the seller trying their own listing
+        AND EXISTS (
+          SELECT 1 FROM listings l
+           WHERE l.user_id = $1 AND ($2::uuid IS NULL OR l.id = $2)
+             AND (l.id = c.listing_id OR EXISTS (SELECT 1 FROM chat_session_products p WHERE p.session_id = c.id AND p.listing_id = l.id)))
+      ORDER BY COALESCE((SELECT max(created_at) FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user'), c.updated_at) DESC`,
+    [userId, listingId, sessionId],
+  );
+  if (!rows.length) return [];
+
+  // Which of the seller's listings each chat is about (a chat can mention several).
+  const about = await query(
+    `SELECT c.id AS session_id, l.id AS listing_id, l.title, l.sale_price, l.data->'images' AS images, p.product_id, p.agreed_price, p.last_mentioned_at
+       FROM chat_sessions c
+       JOIN listings l ON l.user_id = $1
+       LEFT JOIN chat_session_products p ON p.session_id = c.id AND p.listing_id = l.id
+      WHERE c.id = ANY($2::uuid[]) AND (c.listing_id = l.id OR p.session_id IS NOT NULL)`,
+    [userId, rows.map((r) => r.id)],
+  );
+  const bySession = new Map();
+  for (const a of about.rows) bySession.set(a.session_id, [...(bySession.get(a.session_id) ?? []), a]);
+
+  return rows.map((r) => {
+    const mine = bySession.get(r.id) ?? [];
+    const pick =
+      mine.find((a) => a.listing_id === listingId) ??
+      mine.find((a) => a.listing_id === r.listing_id) ??
+      [...mine].sort((a, b) => new Date(b.last_mentioned_at ?? 0) - new Date(a.last_mentioned_at ?? 0))[0] ??
+      null;
+    const productId = pick ? (pick.product_id ?? productIdOf(pick.listing_id)) : null;
+    const state = r.state ?? {};
+    const lead = state.lead ?? {};
+    const estimate = assess({ state, productId, listedPrice: pick?.sale_price ?? null, userMessages: r.user_messages, lastCustomerAt: r.last_customer_at, now });
+    const saved = r.insight_data ? { data: r.insight_data, message_count: r.insight_messages } : null;
+    return {
+      id: r.id,
+      listing_id: pick?.listing_id ?? r.listing_id,
+      product: pick
+        ? { listing_id: pick.listing_id, product_id: productId, title: pick.title, price: pick.sale_price, cover: pickCover(pick.images), agreed_price: pick.agreed_price ?? state.agreed?.[productId] ?? null, others: mine.length - 1 }
+        : null,
+      created_at: r.created_at.toISOString(),
+      updated_at: r.updated_at.toISOString(),
+      messages: r.message_count,
+      user_messages: r.user_messages,
+      language: r.language,
+      stage: r.stage,
+      handoff: r.handoff,
+      lead: { name: lead.name ?? "", phone: lead.phone ?? "", visit_time: lead.visit_time ?? "", budget: lead.budget ?? null },
+      requirements: state.requirements ?? {},
+      seller_alerts: Object.values(state.seller_alerts ?? {}),
+      last_customer_message: r.last_customer_message,
+      last_customer_at: r.last_customer_at ? r.last_customer_at.toISOString() : null,
+      assessment: effectiveAssessment(estimate, saved, r.message_count),
+      estimate, // the instant estimate, kept beside the AI's so the detail view can show both
+    };
+  });
+}
+
+export async function getInsight(sessionId) {
+  if (!ID.test(sessionId ?? "")) return null;
+  const { rows } = await query("SELECT message_count, data, model, created_at FROM chat_insights WHERE session_id = $1", [sessionId]);
+  return rows[0] ? { message_count: rows[0].message_count, data: rows[0].data, model: rows[0].model, created_at: rows[0].created_at.toISOString() } : null;
+}
+
+export async function saveInsight(sessionId, messageCount, data, model) {
+  await query(
+    `INSERT INTO chat_insights (session_id, message_count, data, model) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (session_id) DO UPDATE SET message_count = EXCLUDED.message_count, data = EXCLUDED.data, model = EXCLUDED.model, created_at = now()`,
+    [sessionId, messageCount, JSON.stringify(data), model ?? null],
+  );
 }
 
 // One message at a time per chat, so two quick sends cannot overwrite each other's state.

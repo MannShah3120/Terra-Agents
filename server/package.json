@@ -6,7 +6,7 @@
     "dev": "node --watch src/index.js",
     "dev:mock": "cross-env MOCK_LLM=1 node --watch src/index.js",
     "start": "node src/index.js",
-    "test": "node --test test/pipeline.test.js test/llm.test.js test/market.test.js test/pricing.test.js test/provider.test.js test/sales.test.js"
+    "test": "node --test test/pipeline.test.js test/llm.test.js test/market.test.js test/pricing.test.js test/provider.test.js test/sales.test.js test/accounts.test.js"
   },
   "dependencies": {
     "ajv": "^8.20.0",

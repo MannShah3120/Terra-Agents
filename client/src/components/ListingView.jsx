@@ -108,7 +108,7 @@ export default function ListingView({ id, onChanged, onChat }) {
   );
 }
 
-function Progress({ data }) {
+export function Progress({ data }) {
   const current = STAGES.findIndex(([k]) => k === data.stage);
   return (
     <div className="card">

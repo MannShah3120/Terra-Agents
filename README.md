@@ -30,6 +30,24 @@ Three containers: `db` (Postgres 16), `web` (nginx serving the built React app a
 (the API, not published to the host). Listings, chats and photo paths live in Postgres (`terra-db` volume); the photo
 files live in the `terra-data` volume at `/data/uploads`.
 
+## Seller accounts, listings and buyers
+
+Sellers sign up with name, email and password (`server/src/auth.js`: scrypt-hashed passwords, a random session token in an
+HttpOnly cookie, only its hash stored). Every listing belongs to the seller who uploaded it, and listing / buyer endpoints answer
+404 for anyone else's. Buyers have no account: `/api/chat` and `/api/product-packs` stay open.
+The first account created takes over any listings that existed before accounts (they have no owner).
+
+After signing in the home page has two cards:
+
+- **My listings**: one card per product, led by its best photo (`server/src/cover.js` ranks photos by what they show). A listing has two tabs,
+  *Description* and *Interested buyers* (`#/listings/<id>/buyers`); *Price & details* opens the editor for the asking / lowest price and confirming details.
+- **My chats**: every buyer across all listings. Each buyer card has a status and a buying chance (green 65%+, yellow 35-64%, red below 35%).
+  The number is an instant estimate from chat signals (`assess()` in `server/src/sales/leads.js`: agreed price, offers, contact details, how recently they wrote).
+  The small **AI** button reads the whole chat with the model and shows a summary, what the buyer wants, concerns, next steps and its own status and percentage;
+  that reading is saved (`chat_insights`) and used on the card from then on. The seller's lowest price is never sent to the model.
+
+A seller's own "Try the buyer chat" sessions are marked as previews and do not count as buyers.
+
 ## Pipeline (server/src/pipeline.js)
 
 | Step | Uses the LLM? | What it does |

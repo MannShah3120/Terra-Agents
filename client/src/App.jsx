@@ -1,55 +1,88 @@
-import { useCallback, useEffect, useState } from "react";
-import { api } from "./api.js";
-import UploadForm from "./components/UploadForm.jsx";
-import ListingView from "./components/ListingView.jsx";
-import Sidebar from "./components/Sidebar.jsx";
+import { useEffect, useState } from "react";
+import { UNAUTHORIZED, api } from "./api.js";
+import { go, useRoute } from "./lib.js";
+import AuthPage from "./components/AuthPage.jsx";
 import ChatView from "./components/ChatView.jsx";
+import Home from "./components/Home.jsx";
+import Icon from "./components/Icon.jsx";
+import ListingPage from "./components/ListingPage.jsx";
+import Inbox from "./components/Inbox.jsx";
+import MyListings from "./components/MyListings.jsx";
+import UploadForm from "./components/UploadForm.jsx";
 
 export default function App() {
-  const [selectedId, setSelectedId] = useState(null);
-  const [listings, setListings] = useState([]);
+  const [user, setUser] = useState(undefined); // undefined = still finding out, null = signed out
   const [health, setHealth] = useState(null);
-  const [view, setView] = useState("listings"); // listings | chat
-  const [chatListing, setChatListing] = useState(null); // { id, nonce }: open a buyer chat about this upload
-
-  const refresh = useCallback(() => api.listings().then(setListings).catch(() => {}), []);
 
   useEffect(() => {
-    refresh();
+    api.me().then((r) => setUser(r.user)).catch(() => setUser(null));
     api.health().then(setHealth).catch(() => setHealth({ ok: false }));
-  }, [refresh]);
+    // any call that comes back 401 means the login ran out
+    const out = () => setUser(null);
+    window.addEventListener(UNAUTHORIZED, out);
+    return () => window.removeEventListener(UNAUTHORIZED, out);
+  }, []);
+
+  if (user === undefined) return <div className="boot" role="status" aria-label="Loading" />;
+  if (user === null) return <AuthPage onSignedIn={(u) => { window.location.hash = "/"; setUser(u); }} />;
+  return <Shell user={user} health={health} onSignedOut={() => { window.location.hash = "/"; setUser(null); }} />;
+}
+
+function Shell({ user, health, onSignedOut }) {
+  const [area, id, section] = useRoute();
+
+  async function signOut() {
+    await api.logout().catch(() => {});
+    onSignedOut();
+  }
+
+  const nav = [
+    ["listings", "Listings", "package"],
+    ["chats", "Chats", "message"],
+  ];
+
+  let page;
+  if (!area) page = <Home user={user} />;
+  else if (area === "listings" && !id) page = <MyListings />;
+  else if (area === "listings" && id === "new") page = <div className="page narrow"><UploadForm onCreated={(newId) => go(`/listings/${newId}`)} /></div>;
+  else if (area === "listings") page = <ListingPage key={`${id}-${section === "manage"}`} id={id} section={section} onPreview={(listingId) => go(`/preview/${listingId}`)} />;
+  else if (area === "chats") page = <Inbox id={id} mode={section} />;
+  else if (area === "preview" && id) page = (
+    <div className="preview">
+      <div className="preview-bar">
+        <a className="back" href={`#/listings/${id}`}><Icon name="arrowLeft" size={16} /> Back to listing</a>
+        <span className="muted small">You're chatting the way a buyer would. Chats started here are not counted as buyers.</span>
+      </div>
+      <ChatView listing={{ id, nonce: id }} />
+    </div>
+  );
+  else page = <Home user={user} />;
 
   return (
     <div className="app">
+      <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")?.focus(); }}>Skip to content</a>
       <header className="topbar">
-        <h1>Terra Agent</h1>
-        <nav className="tabs nav">
-          <button className={view === "listings" ? "active" : ""} onClick={() => setView("listings")}>Listings</button>
-          <button className={view === "chat" ? "active" : ""} onClick={() => { setChatListing(null); setView("chat"); }}>Sales chat</button>
+        <a className="brand" href="#/" aria-label="Terra home">
+          <span className="brand-mark" aria-hidden="true" />
+          Terra
+        </a>
+        <nav className="main-nav" aria-label="Main">
+          {nav.map(([key, label, icon]) => (
+            <a key={key} href={`#/${key}`} aria-current={area === key || (area === "preview" && key === "listings") ? "page" : undefined}>
+              <Icon name={icon} size={16} /> {label}
+            </a>
+          ))}
         </nav>
-        <span className="muted">{view === "chat" ? "Chat with the sales agent in English, Hindi or Gujarati" : "Upload photos, get structured details and a ready listing"}</span>
-        {health?.mock && <span className="pill warn">MOCK MODE - fake data, no AI calls</span>}
-        {health && !health.ok && <span className="pill bad">Server not reachable</span>}
+        <div className="topbar-end">
+          {health?.mock && <span className="pill warn">Mock mode</span>}
+          {health && !health.ok && <span className="pill bad">Server not reachable</span>}
+          <span className="who-am-i" title={user.email}>{user.name}</span>
+          <button type="button" className="btn ghost sm" onClick={signOut} aria-label="Sign out">
+            <Icon name="logout" size={15} /> <span className="hide-sm">Sign out</span>
+          </button>
+        </div>
       </header>
-      {view === "chat" ? (
-        <ChatView listing={chatListing} />
-      ) : (
-      <div className="layout">
-        <Sidebar listings={listings} selectedId={selectedId} onSelect={setSelectedId} onNew={() => setSelectedId(null)} />
-        <main className="main">
-          {selectedId ? (
-            <ListingView key={selectedId} id={selectedId} onChanged={refresh} onChat={(id) => { setChatListing({ id, nonce: Date.now() }); setView("chat"); }} />
-          ) : (
-            <UploadForm
-              onCreated={(id) => {
-                setSelectedId(id);
-                refresh();
-              }}
-            />
-          )}
-        </main>
-      </div>
-      )}
+      <div id="main" tabIndex={-1}>{page}</div>
     </div>
   );
 }

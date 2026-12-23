@@ -46,13 +46,13 @@ export default function ChatView({ listing = null }) {
     if (!pack) return setError("No product pack sells uploaded listings. Set \"include_listings\": true in a pack under server/product_packs.");
     setPackId(pack.id);
     setSource("live");
-    begin(pack.id, listing.id, "live");
+    begin(pack.id, listing.id, "live", true); // the seller trying their own listing: not a real buyer
   }, [listing, packs]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function begin(pack = packId, listingId = null, src = source) {
+  async function begin(pack = packId, listingId = null, src = source, preview = false) {
     setError("");
     try {
-      const s = await api.chatStart(pack, listingId, src);
+      const s = await api.chatStart(pack, listingId, src, preview);
       setChat({ id: s.session_id, source: s.source, persona: s.persona, business: s.business, messages: [{ role: "assistant", content: s.opening }], meta: null });
       refreshChats();
     } catch (e) {

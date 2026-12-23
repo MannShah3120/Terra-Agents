@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { config } from "./config.js";
+import { pickCover } from "./cover.js";
 import { query, transaction } from "./db.js";
+import { parsePrice } from "./pricing.js";
 
 /**
  * Listing storage (Postgres + a folder of photos):
@@ -15,10 +17,17 @@ const ID = /^[0-9a-f-]{36}$/;
 const relPath = (id, index) => `${id}/${index}.jpg`; // always forward slashes: it is also part of the URL
 export const imageUrl = (rel) => `/api/uploads/${rel}`;
 
-/** Registers a new upload (status "processing") and makes its photo folder. */
-export async function createJob(id) {
+/** Registers a new upload (status "processing") for a seller and makes its photo folder. */
+export async function createJob(id, userId = null) {
   await fs.promises.mkdir(path.join(config.uploadsDir, id), { recursive: true });
-  await query("INSERT INTO listings (id) VALUES ($1) ON CONFLICT (id) DO NOTHING", [id]);
+  await query("INSERT INTO listings (id, user_id) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING", [id, userId]);
+}
+
+/** The seller who owns a listing: their user id, null for a listing made before accounts existed, undefined if there is no such listing. */
+export async function ownerOf(id) {
+  if (!ID.test(id ?? "")) return undefined;
+  const { rows } = await query("SELECT user_id FROM listings WHERE id = $1", [id]);
+  return rows[0] ? rows[0].user_id : undefined;
 }
 
 /** Writes photo number `index` (1-based) to disk and records its path. Returns the relative path. */
@@ -103,16 +112,30 @@ export async function imagePath(id, file) {
   return fs.existsSync(abs) ? abs : null;
 }
 
-/** Summaries for the UI: newest first. */
-export async function list() {
+/**
+ * Summaries for the UI: newest first. With `userId`, only that seller's listings.
+ * `cover` is the best photo (see cover.js), `price` what buyers are quoted, `buyer_count` the chats where a buyer actually wrote.
+ */
+export async function list({ userId = null } = {}) {
   const { rows } = await query(
     `SELECT l.id, l.status, l.category_id AS category, l.category_label, l.title, l.created_at, l.image_count, l.chat_count,
-            (SELECT file_name FROM listing_images i WHERE i.listing_id = l.id ORDER BY position LIMIT 1) AS thumbnail
+            l.sale_price, l.asking_price, l.data->'images' AS images,
+            (SELECT file_name FROM listing_images i WHERE i.listing_id = l.id ORDER BY position LIMIT 1) AS thumbnail,
+            (SELECT count(*)::int FROM chat_sessions c
+              WHERE (c.listing_id = l.id OR EXISTS (SELECT 1 FROM chat_session_products p WHERE p.session_id = c.id AND p.listing_id = l.id))
+                AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user')
+                AND NOT COALESCE((c.state->>'preview')::boolean, false)) AS buyer_count
        FROM listings l
-      WHERE l.data <> '{}'::jsonb
+      WHERE l.data <> '{}'::jsonb AND ($1::uuid IS NULL OR l.user_id = $1)
       ORDER BY l.created_at DESC`,
+    [userId],
   );
-  return rows.map((r) => ({ ...r, created_at: r.created_at.toISOString() }));
+  return rows.map(({ images, sale_price, asking_price, ...r }) => ({
+    ...r,
+    created_at: r.created_at.toISOString(),
+    cover: pickCover(images) ?? r.thumbnail,
+    price: sale_price ?? parsePrice(asking_price),
+  }));
 }
 
 /** Full records of every finished listing: what the sales agent may sell. */

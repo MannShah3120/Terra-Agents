@@ -3,7 +3,9 @@ import { randomUUID } from "node:crypto";
 import cors from "cors";
 import express from "express";
 import multer from "multer";
+import { authRouter, currentUser, requireUser } from "./auth.js";
 import { config } from "./config.js";
+import { pickCover } from "./cover.js";
 import { migrate } from "./db.js";
 import { activeModel } from "./llm.js";
 import { getPack, listCategories, loadPacks } from "./packs.js";
@@ -13,11 +15,13 @@ import { sellerFields, validateSellerDetails } from "./sellerDetails.js";
 import * as store from "./store.js";
 import { salesAgent } from "./sales/agent.js";
 import { getProductPack, listProductSources, loadProductPacks } from "./sales/catalog.js";
+import { generateInsight } from "./sales/leads.js";
 import * as chats from "./sales/sessions.js";
 
 const packs = loadPacks();
 const productPacks = loadProductPacks();
 const app = express();
+app.set("trust proxy", 1); // behind the web container's nginx: req.ip is the visitor, not the proxy
 app.use(cors());
 app.use(express.json());
 
@@ -39,13 +43,24 @@ app.get("/api/categories", (_req, res) => res.json(listCategories()));
 // Express 4 does not catch rejected promises; this passes them to the error handler.
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-app.get("/api/listings", wrap(async (_req, res) => res.json(await store.list())));
+app.use("/api/auth", authRouter());
+
+// ---- Seller side: everything about listings and buyers needs a signed-in seller, and only their own ---------------------
+// (the buyer's side, /api/chat and /api/product-packs below, stays open: buyers have no account)
+app.use("/api/listings", requireUser);
+app.use("/api/listings/:id", wrap(async (req, res, next) => {
+  // 404 rather than 403 for someone else's listing, so ids cannot be probed
+  if ((await store.ownerOf(req.params.id)) !== req.user.id) return res.status(404).json({ error: "Not found" });
+  next();
+}));
+
+app.get("/api/listings", wrap(async (req, res) => res.json(await store.list({ userId: req.user.id }))));
 
 app.get("/api/listings/:id", wrap(async (req, res) => {
   const l = await store.get(req.params.id);
   if (!l) return res.status(404).json({ error: "Not found" });
   const counts = (await store.counts(l.id)) ?? {};
-  const extra = { image_count: counts.image_count ?? 0, chat_count: counts.chat_count ?? 0 };
+  const extra = { image_count: counts.image_count ?? 0, chat_count: counts.chat_count ?? 0, cover: pickCover(l.images) };
   if (!l.category) return res.json({ ...l, ...extra }); // still being classified
   // What the seller is offered to start from in the price form, and what applies when they leave the lowest price empty.
   extra.sale_defaults = { asking_price: suggestedAsking(l), default_discount_pct: config.sales.defaultDiscountPct };
@@ -54,8 +69,8 @@ app.get("/api/listings/:id", wrap(async (req, res) => {
   res.json({ ...l, ...extra, seller_fields, details_confirmed: seller_fields.length === 0 || l.details_confirmed === true });
 }));
 
-// The chats that were about this upload (who is interested in it).
-app.get("/api/listings/:id/chats", wrap(async (req, res) => res.json(await chats.listSessions({ listingId: req.params.id }))));
+// The buyers of this upload: chats where the buyer wrote, each with a status and how likely they are to buy.
+app.get("/api/listings/:id/chats", wrap(async (req, res) => res.json(await chats.listBuyers({ userId: req.user.id, listingId: req.params.id }))));
 
 // The seller confirms (or corrects) the compulsory details. Every one of them must be filled in.
 app.put("/api/listings/:id/details", wrap(async (req, res) => {
@@ -105,7 +120,7 @@ app.post("/api/listings", upload.array("images", config.images.maxCount), wrap(a
     category_hint: String(req.body.category ?? "").trim() || null,
   };
 
-  await store.createJob(id);
+  await store.createJob(id, req.user.id);
   runPipeline(id, req.files, input); // intentionally not awaited
   res.status(202).json({ id });
 }));
@@ -123,6 +138,14 @@ app.post("/api/chat", wrap(async (req, res) => {
   // source: "demo" = the pack's sample products only, "live" = uploaded listings only (default: both, as before)
   const started = await salesAgent.start(String(req.body?.pack_id ?? ""), { listingId, source: req.body?.source ?? "all" });
   if (!started) return res.status(404).json({ error: "Unknown product pack." });
+  // A seller trying their own listing is not a buyer: mark the chat so it stays out of their buyers.
+  if (listingId && req.body?.preview === true) {
+    const me = await currentUser(req);
+    if (me && (await store.ownerOf(listingId)) === me.id) {
+      started.session.state.preview = true;
+      await chats.save(started.session);
+    }
+  }
   res.status(201).json({ session_id: started.session.id, source: started.session.state.source, listing_id: started.session.listing_id, opening: started.opening, persona: started.pack.persona, business: started.pack.business.name });
 }));
 
@@ -141,8 +164,43 @@ app.get("/api/chat/:id", wrap(async (req, res) => {
   res.json({ ...s, persona: pack?.persona ?? null, business: pack?.business.name ?? null });
 }));
 
-// For the business: who is interested, who wants a call back (no login yet, like the rest of the app).
-app.get("/api/chats", wrap(async (_req, res) => res.json(await chats.listSessions())));
+// ---- Seller side: buyers across all of the seller's listings ---------------------------------------------------------------
+
+app.get("/api/chats", requireUser, wrap(async (req, res) => res.json(await chats.listBuyers({ userId: req.user.id }))));
+
+// One buyer chat, as the seller sees it: the transcript, the buyer's card, and the AI reading if one has been made.
+app.get("/api/chats/:id", requireUser, wrap(async (req, res) => {
+  const [buyer] = await chats.listBuyers({ userId: req.user.id, sessionId: req.params.id });
+  if (!buyer) return res.status(404).json({ error: "Chat not found." });
+  const session = await chats.getSession(req.params.id);
+  const saved = await chats.getInsight(req.params.id);
+  res.json({ buyer, messages: session.messages.map(({ role, content, at }) => ({ role, content, at })), insight: insightView(saved, session.messages.length) });
+}));
+
+// The AI reading of the whole chat (summary, what the buyer wants, status, likelihood). Reuses the saved one unless the chat has
+// grown since or `refresh` is set, so pressing the button twice costs one model call.
+app.post("/api/chats/:id/insight", requireUser, wrap(async (req, res) => {
+  const [buyer] = await chats.listBuyers({ userId: req.user.id, sessionId: req.params.id });
+  if (!buyer) return res.status(404).json({ error: "Chat not found." });
+  const session = await chats.getSession(req.params.id);
+  const total = session.messages.length;
+
+  const saved = await chats.getInsight(req.params.id);
+  if (saved && saved.message_count === total && !req.body?.refresh) return res.json({ insight: insightView(saved, total), assessment: buyer.assessment });
+
+  let out;
+  try {
+    out = await generateInsight({ messages: session.messages, product: { title: buyer.product?.title, price: buyer.product?.price }, state: session.state, productId: buyer.product?.product_id, assessment: buyer.estimate });
+  } catch (err) {
+    console.error(`[insight:${session.id}] failed:`, err.message);
+    return res.status(502).json({ error: "The AI summary could not be made just now. Try again in a moment." });
+  }
+  await chats.saveInsight(session.id, total, out.insight, out.model);
+  const [fresh] = await chats.listBuyers({ userId: req.user.id, sessionId: req.params.id }); // the card now shows the AI's reading
+  res.json({ insight: insightView({ message_count: total, data: out.insight, model: out.model, created_at: new Date().toISOString() }, total), assessment: fresh.assessment });
+}));
+
+const insightView = (saved, total) => (saved ? { ...saved.data, generated_at: saved.created_at, stale: saved.message_count !== total } : null);
 
 app.use((err, _req, res, _next) => {
   if (err.status) return res.status(err.status).json({ error: err.message });

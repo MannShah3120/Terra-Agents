@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
+import Icon from "./Icon.jsx";
 
 const MAX = 12;
 
@@ -56,6 +57,7 @@ export default function UploadForm({ onCreated }) {
 
   return (
     <form className="card upload" onSubmit={submit}>
+      <a className="back" href="#/listings"><Icon name="arrowLeft" size={16} /> My listings</a>
       <h2>New listing</h2>
       <p className="muted">
         Add several angles: full item, close-ups, labels, and for vehicles the odometer, number plate and any damage. More photos means fewer questions later.
@@ -63,7 +65,11 @@ export default function UploadForm({ onCreated }) {
 
       <div
         className={`drop ${drag ? "over" : ""}`}
+        role="button"
+        tabIndex={0}
+        aria-label="Add photos"
         onClick={() => input.current.click()}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.current.click(); } }}
         onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
         onDragLeave={() => setDrag(false)}
         onDrop={(e) => { e.preventDefault(); setDrag(false); add(e.dataTransfer.files); }}
@@ -79,7 +85,7 @@ export default function UploadForm({ onCreated }) {
             <div className="thumb" key={src}>
               <img src={src} alt={`Photo ${i + 1}`} />
               <span className="idx">{i + 1}</span>
-              <button type="button" className="x" aria-label={`Remove photo ${i + 1}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}>×</button>
+              <button type="button" className="x" aria-label={`Remove photo ${i + 1}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}><Icon name="x" size={13} /></button>
             </div>
           ))}
         </div>
