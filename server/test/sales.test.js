@@ -544,7 +544,7 @@ test("photos: a car's front comes first and paperwork last; asking for photos sh
     product: { attributes: {}, fields: {} }, condition: { grade: "good", summary: "", issues: [] },
     sale: { asking_price: 1100000, floor_price: 990000, floor_input: null },
   });
-  const file = (id) => (n) => `/api/listings/${id}/images/${n}.jpg`;
+  const file = (id) => (n) => `/api/uploads/${id}/${n}.jpg`;
 
   // ordering (pure)
   const carId = randomUUID();

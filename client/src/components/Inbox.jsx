@@ -11,8 +11,8 @@ const BANDS = [
 ];
 
 /**
- * My chats as an inbox: conversations on the left, the open conversation in the middle, and the AI reading
- * (status, chance of buying, summary, what the buyer wants) on the right. `#/chats/<id>` opens one; `#/chats/<id>/ai`
+ * The seller's inbox (interested buyers): conversations on the left, the open conversation in the middle, and the AI reading
+ * (status, chance of buying, summary, what the buyer wants) on the right. `#/buyers/<id>` opens one; `#/buyers/<id>/ai`
  * opens it with the AI reading on screen and makes one if there is none yet.
  */
 export default function Inbox({ id, mode }) {
@@ -37,7 +37,7 @@ export default function Inbox({ id, mode }) {
 
   // on a wide screen there is room for a chat to be open already
   useEffect(() => {
-    if (!id && buyers?.length && window.matchMedia("(min-width: 900px)").matches) window.location.replace(`#/chats/${buyers[0].id}`);
+    if (!id && buyers?.length && window.matchMedia("(min-width: 900px)").matches) window.location.replace(`#/buyers/${buyers[0].id}`);
   }, [id, buyers]);
 
   // the open conversation
@@ -79,9 +79,9 @@ export default function Inbox({ id, mode }) {
   const hasChat = !!id;
   return (
     <div className={`inbox${hasChat ? " has-chat" : ""}`}>
-      <aside className="inbox-list" aria-label="Conversations">
+      <aside className="inbox-list" aria-label="Interested buyers">
         <header className="inbox-head">
-          <h1>Chats</h1>
+          <h1>Buyers</h1>
           <span className="muted small">{buyers ? `${buyers.length} ${buyers.length === 1 ? "buyer" : "buyers"}` : ""}</span>
         </header>
         {buyers === null ? (
@@ -93,7 +93,7 @@ export default function Inbox({ id, mode }) {
             empty={
               <div className="empty small-empty">
                 <span className="empty-icon"><Icon name="inbox" size={22} /></span>
-                <h2>No chats yet</h2>
+                <h2>No buyers yet</h2>
                 <p className="muted">When a buyer messages about one of your listings, the conversation appears here with a status and how likely they are to buy.</p>
               </div>
             }
@@ -111,7 +111,7 @@ export default function Inbox({ id, mode }) {
         ) : detailError ? (
           <div className="pane-empty">
             <div className="alert bad" role="alert">{detailError}</div>
-            <a className="btn" href="#/chats">Back to chats</a>
+            <a className="btn" href="#/buyers">Back to buyers</a>
           </div>
         ) : !detail ? (
           <div className="pane-empty" role="status"><span className="skeleton-line" style={{ width: 220 }} /></div>
@@ -133,7 +133,7 @@ function Conversation({ detail, view, setView, working, insightError, onGenerate
   return (
     <div className={`convo view-${view}`}>
       <header className="convo-head">
-        <a className="back-icon" href="#/chats" aria-label="Back to all chats"><Icon name="arrowLeft" size={18} /></a>
+        <a className="back-icon" href="#/buyers" aria-label="Back to all buyers"><Icon name="arrowLeft" size={18} /></a>
         <Avatar buyer={buyer} size={40} />
         <div className="convo-who">
           <h2>{name}</h2>

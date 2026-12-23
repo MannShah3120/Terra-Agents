@@ -6,7 +6,11 @@ import ChatView from "./components/ChatView.jsx";
 import Home from "./components/Home.jsx";
 import Icon from "./components/Icon.jsx";
 import ListingPage from "./components/ListingPage.jsx";
+import Market from "./components/Market.jsx";
+import MyChats from "./components/MyChats.jsx";
+import Product from "./components/Product.jsx";
 import Inbox from "./components/Inbox.jsx";
+import ModelPicker from "./components/ModelPicker.jsx";
 import MyListings from "./components/MyListings.jsx";
 import UploadForm from "./components/UploadForm.jsx";
 
@@ -36,9 +40,10 @@ function Shell({ user, health, onSignedOut }) {
     onSignedOut();
   }
 
+  // One account does both: the first group is what you buy, the second what you sell.
   const nav = [
-    ["listings", "Listings", "package"],
-    ["chats", "Chats", "message"],
+    ["Buy", [["browse", "Browse", "search"], ["chats", "My chats", "message"]]],
+    ["Sell", [["listings", "My listings", "package"], ["buyers", "Buyers", "inbox"]]],
   ];
 
   let page;
@@ -46,7 +51,9 @@ function Shell({ user, health, onSignedOut }) {
   else if (area === "listings" && !id) page = <MyListings />;
   else if (area === "listings" && id === "new") page = <div className="page narrow"><UploadForm onCreated={(newId) => go(`/listings/${newId}`)} /></div>;
   else if (area === "listings") page = <ListingPage key={`${id}-${section === "manage"}`} id={id} section={section} onPreview={(listingId) => go(`/preview/${listingId}`)} />;
-  else if (area === "chats") page = <Inbox id={id} mode={section} />;
+  else if (area === "browse") page = id ? <Product key={id} id={id} /> : <Market />;
+  else if (area === "chats") page = <MyChats id={id} />;
+  else if (area === "buyers") page = <Inbox id={id} mode={section} />;
   else if (area === "preview" && id) page = (
     <div className="preview">
       <div className="preview-bar">
@@ -67,15 +74,21 @@ function Shell({ user, health, onSignedOut }) {
           Terra
         </a>
         <nav className="main-nav" aria-label="Main">
-          {nav.map(([key, label, icon]) => (
-            <a key={key} href={`#/${key}`} aria-current={area === key || (area === "preview" && key === "listings") ? "page" : undefined}>
-              <Icon name={icon} size={16} /> {label}
-            </a>
+          {nav.map(([group, links]) => (
+            <div key={group} className="nav-group" role="group" aria-label={group === "Buy" ? "Buying" : "Selling"}>
+              <span className="nav-label" aria-hidden="true">{group}</span>
+              {links.map(([key, label, icon]) => (
+                <a key={key} href={`#/${key}`} aria-current={area === key || (area === "preview" && key === "listings") ? "page" : undefined}>
+                  <Icon name={icon} size={16} /> {label}
+                </a>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="topbar-end">
           {health?.mock && <span className="pill warn">Mock mode</span>}
           {health && !health.ok && <span className="pill bad">Server not reachable</span>}
+          <ModelPicker />
           <span className="who-am-i" title={user.email}>{user.name}</span>
           <button type="button" className="btn ghost sm" onClick={signOut} aria-label="Sign out">
             <Icon name="logout" size={15} /> <span className="hide-sm">Sign out</span>

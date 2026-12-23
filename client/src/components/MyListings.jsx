@@ -74,12 +74,35 @@ export default function MyListings() {
             <span className="cat-count">{g.items.length}</span>
           </h2>
           <ul className="listing-grid">
-            {g.items.map((l) => <li key={l.id}><ListingCard l={l} /></li>)}
+            {g.items.map((l) => <li key={l.id} className="card-wrap"><ListingCard l={l} /><DeleteButton l={l} onDeleted={() => setListings((all) => all.filter((x) => x.id !== l.id))} onError={setError} /></li>)}
           </ul>
         </section>
       ))}
       </div>
     </div>
+  );
+}
+
+/** A trash button on a card; asks first, since a deleted listing (and its photos) cannot be brought back. */
+function DeleteButton({ l, onDeleted, onError }) {
+  const [busy, setBusy] = useState(false);
+  const name = l.title || "this listing";
+  async function remove() {
+    if (!window.confirm(`Delete "${name}"? Its photos are removed too, and buyers can no longer find it. This cannot be undone.`)) return;
+    setBusy(true);
+    onError("");
+    try {
+      await api.deleteListing(l.id);
+      onDeleted();
+    } catch (e) {
+      onError(e.message);
+      setBusy(false);
+    }
+  }
+  return (
+    <button type="button" className="card-delete" onClick={remove} disabled={busy || l.status === "processing"} aria-label={`Delete ${name}`} title={l.status === "processing" ? "Still being processed" : "Delete listing"}>
+      <Icon name="trash" size={15} />
+    </button>
   );
 }
 

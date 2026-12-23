@@ -21,6 +21,13 @@
       return insecureAgent;
     }
 
+    // The provider/model picked at runtime from the app (PUT /api/llm). Held in memory only: a restart goes back to
+    // LLM_PROVIDER and the *_MODEL variables in .env. null = nothing picked, use .env.
+    let selection = null;
+    function selectedModel(provider) {
+      return selection && selection.provider === provider ? selection.model : undefined;
+    }
+
     // ================= FORTIFAI (Fortifai GPU / vLLM) =================
     const FORTIFAI_CONFIG = {
       get httpsAgent() {
@@ -31,7 +38,7 @@
         return process.env.FORTIFAI_BASE_URL || "https://qwen.fortifai.io/v1/chat/completions";
       },
       get model() {
-        return process.env.FORTIFAI_MODEL || "Qwen/Qwen3.6-35B-A3B-FP8";
+        return selectedModel("fortifai") || process.env.FORTIFAI_MODEL || "Qwen/Qwen3.6-35B-A3B-FP8";
       },
       get headers() {
         return {
@@ -56,7 +63,7 @@
         return process.env.CLAUDE_BASE_URL || process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com/v1/messages";
       },
       get model() {
-        return process.env.CLAUDE_MODEL || process.env.ANTHROPIC_MODEL || "claude-3-5-sonnet-20241022";
+        return selectedModel("claude") || process.env.CLAUDE_MODEL || process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5";
       },
       get headers() {
         return {
@@ -83,7 +90,7 @@
         return process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1/chat/completions";
       },
       get model() {
-        return process.env.GROQ_MODEL || "qwen/qwen3.8-27b";
+        return selectedModel("groq") || process.env.GROQ_MODEL || "qwen/qwen3.8-27b";
       },
       get headers() {
         return {
@@ -107,7 +114,7 @@
         return process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
       },
       get model() {
-        return process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+        return selectedModel("gemini") || process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
       },
       get headers() {
         return {
@@ -140,7 +147,16 @@
      * - "gemini" or "google" -> gemini
      * - "fortif", "fortifai", "vllm", or unset -> fortifai
      */
+    function normalizeProviderName(value) {
+      const v = String(value || "").toLowerCase().trim();
+      if (v === "claude" || v === "anthropic") return "claude";
+      if (v === "groq") return "groq";
+      if (v === "gemini" || v === "google") return "gemini";
+      return "fortifai";
+    }
+
     function getActiveProviderName() {
+      if (selection) return selection.provider;
       const envVal = (process.env.LLM_PROVIDER || "fortifai").toLowerCase().trim();
       if (envVal === "claude" || envVal === "anthropic") {
         return "claude";
@@ -163,6 +179,89 @@
     }
 
     const FALLBACK_CONFIG = GROQ_CONFIG;
+
+    /* =====================================================
+      MODEL CATALOG (what the app's model picker offers)
+    ===================================================== */
+
+    // Models offered per provider, with a one-line note. The model currently configured in .env is always added to
+    // its provider's list, and <PROVIDER>_MODELS (comma separated) adds more without a code change.
+    // Groq is the automatic fallback only, so it is not offered here.
+    const MODEL_CATALOG = {
+      gemini: {
+        label: "Gemini",
+        config: GEMINI_CONFIG,
+        configured: () => Boolean(process.env.GEMINI_API_KEY),
+        keyHint: "GEMINI_API_KEY",
+        models: [
+          { id: "gemini-3.5-flash-lite", note: "Fast and cheap; reads photos well (recommended)" },
+          { id: "gemini-3.5-flash", note: "More capable, noticeably slower" }
+        ]
+      },
+      fortifai: {
+        label: "Fortifai",
+        config: FORTIFAI_CONFIG,
+        configured: () => Boolean(process.env.FORTIFAI_BEARER_TOKEN),
+        keyHint: "FORTIFAI_BEARER_TOKEN",
+        models: [{ id: "Qwen/Qwen3.6-35B-A3B-FP8", note: "Qwen on Fortifai's GPU server (vLLM); slow with many photos" }]
+      },
+      claude: {
+        label: "Claude",
+        config: CLAUDE_CONFIG,
+        configured: () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_API_KEY),
+        keyHint: "ANTHROPIC_API_KEY",
+        models: [
+          { id: "claude-sonnet-5-5", note: "Balanced quality and speed" },
+          { id: "claude-haiku-5-5", note: "Fastest and cheapest" },
+          { id: "claude-opus-5-5", note: "Most capable, slower and costlier" },
+          { id: "claude-fable-5-2", note: "Newest Claude family" }
+        ]
+      }
+    };
+
+    function modelsFor(name) {
+      const entry = MODEL_CATALOG[name];
+      if (!entry) return [];
+      const extra = (process.env[`${name.toUpperCase()}_MODELS`] || "")
+        .split(",").map((x) => x.trim()).filter(Boolean).map((id) => ({ id, note: "Added in .env" }));
+      const envModel = process.env[`${name.toUpperCase()}_MODEL`] || (name === "claude" ? process.env.ANTHROPIC_MODEL : "");
+      const all = [...(envModel ? [{ id: envModel, note: "Set in .env" }] : []), ...entry.models, ...extra];
+      return all.filter((m, i) => all.findIndex((x) => x.id === m.id) === i);
+    }
+
+    /** Providers, their selectable models and which one is in use right now (for GET /api/llm). */
+    function listProviders() {
+      const active = getActiveProviderName();
+      return Object.entries(MODEL_CATALOG).map(([id, entry]) => ({
+        id,
+        label: entry.label,
+        active: id === active,
+        configured: entry.configured(),
+        key_hint: entry.keyHint,
+        model: entry.config.model, // the model this provider would use (or is using, when active)
+        models: modelsFor(id)
+      }));
+    }
+
+    /**
+     * Switch the primary provider and model for the running server. Throws a message safe to show the user
+     * when the provider/model is unknown or the provider has no API key. Pass null to go back to .env.
+     */
+    function selectModel(providerName, model) {
+      if (providerName === null || providerName === undefined) {
+        selection = null;
+        return;
+      }
+      const asked = String(providerName).toLowerCase().trim();
+      const name = asked === "fortif" || asked === "vllm" ? "fortifai" : normalizeProviderName(asked);
+      const entry = MODEL_CATALOG[name];
+      // normalizeProviderName() maps anything unrecognised to fortifai; here that must be an error, not a silent switch.
+      if (!entry || (name === "fortifai" && !["fortifai", "fortif", "vllm"].includes(asked))) throw new Error(`Unknown provider "${providerName}".`);
+      if (!entry.configured()) throw new Error(`${entry.label} has no API key on the server (set ${entry.keyHint}).`);
+      const chosen = model || entry.config.model;
+      if (!modelsFor(name).some((m) => m.id === chosen)) throw new Error(`"${chosen}" is not one of the ${entry.label} models offered.`);
+      selection = { provider: name, model: chosen };
+    }
 
     // Proxy wrapper around the active primary configuration so existing imports
     // of LLM_CONFIG and PRIMARY_CONFIG remain fully compatible and dynamically resolve.
@@ -219,10 +318,33 @@
 
     const PROXY_TIMEOUT_MS = Number(process.env.LLM_PROXY_TIMEOUT_MS) || 30000;
 
+    // OpenAI-style content (a string, or text / image_url parts as images.js builds them) -> Anthropic content blocks.
+    function toClaudeBlocks(content) {
+      if (typeof content === "string") return [{ type: "text", text: content }];
+      if (!Array.isArray(content)) return [{ type: "text", text: JSON.stringify(content) }];
+      const blocks = [];
+      for (const part of content) {
+        if (typeof part === "string") {
+          blocks.push({ type: "text", text: part });
+        } else if (part?.type === "text") {
+          blocks.push({ type: "text", text: part.text ?? "" });
+        } else if (part?.type === "image_url") {
+          const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url || "";
+          const m = /^data:([^;,]+);base64,([\s\S]+)$/.exec(url);
+          if (m) blocks.push({ type: "image", source: { type: "base64", media_type: m[1], data: m[2] } });
+          else if (/^https?:\/\//i.test(url)) blocks.push({ type: "image", source: { type: "url", url } });
+        } else if (part) {
+          blocks.push({ type: "text", text: JSON.stringify(part) });
+        }
+      }
+      return blocks;
+    }
+
     /**
      * Formats OpenAI-style message arrays for the Anthropic Claude Messages API:
      * - Extracts `system` role messages into a single top-level string.
      * - Enforces alternating user/assistant messages and ensures the conversation starts with `user`.
+     * - Passes photos (image_url parts) through as Claude image blocks; plain-text messages stay plain strings.
      */
     function formatMessagesForClaude(messages = []) {
       const systemParts = [];
@@ -244,9 +366,16 @@
       const formattedMessages = [];
       for (const m of rawNonSystem) {
         const role = m.role === "assistant" ? "assistant" : "user";
-        const content = typeof m.content === "string" ? m.content : JSON.stringify(m.content);
-        if (formattedMessages.length > 0 && formattedMessages[formattedMessages.length - 1].role === role) {
-          formattedMessages[formattedMessages.length - 1].content += `\n\n${content}`;
+        const content = typeof m.content === "string" ? m.content : toClaudeBlocks(m.content);
+        const last = formattedMessages[formattedMessages.length - 1];
+        if (last && last.role === role) {
+          if (typeof last.content === "string" && typeof content === "string") {
+            last.content += `\n\n${content}`;
+          } else {
+            const a = typeof last.content === "string" ? toClaudeBlocks(last.content) : last.content;
+            const b = typeof content === "string" ? toClaudeBlocks(content) : content;
+            last.content = [...a, ...b];
+          }
         } else {
           formattedMessages.push({ role, content });
         }
@@ -261,7 +390,63 @@
       return { system, messages: formattedMessages };
     }
 
+    /**
+     * Gemini's OpenAI-compatible endpoint has no input-token cap parameter, so the cap is enforced here:
+     * the oldest non-system turns are dropped until the estimated prompt fits (the newest turn is always kept).
+     * Estimate: ~4 characters per token, plus a flat cost per image. Set GEMINI_MAX_INPUT_TOKENS=0 to disable.
+     */
+    const GEMINI_DEFAULT_MAX_INPUT_TOKENS = 2800;
+    const IMAGE_TOKEN_ESTIMATE = 260;
+
+    function geminiMaxInputTokens() {
+      const raw = process.env.GEMINI_MAX_INPUT_TOKENS;
+      if (raw === undefined || raw === "") return GEMINI_DEFAULT_MAX_INPUT_TOKENS;
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 0 ? n : GEMINI_DEFAULT_MAX_INPUT_TOKENS;
+    }
+
+    function estimateTokens(message) {
+      const c = message?.content;
+      if (typeof c === "string") return Math.ceil(c.length / 4) + 4;
+      if (!Array.isArray(c)) return 4;
+      return c.reduce((sum, part) => sum + (part?.type === "text" ? Math.ceil(String(part.text || "").length / 4) : IMAGE_TOKEN_ESTIMATE), 4);
+    }
+
+    function fitToInputBudget(messages, budget) {
+      if (!budget) return messages;
+      const total = (list) => list.reduce((sum, m) => sum + estimateTokens(m), 0);
+      let kept = messages.slice();
+      const before = total(kept);
+      if (before <= budget) return kept;
+
+      // Drop the oldest non-system message first, never the last one (the current turn).
+      while (total(kept) > budget) {
+        const i = kept.findIndex((m, idx) => m.role !== "system" && idx < kept.length - 1);
+        if (i === -1) break;
+        kept.splice(i, 1);
+      }
+      const after = total(kept);
+      console.warn(
+        `[LLM-LIMIT] Gemini input trimmed from ~${before} to ~${after} tokens (limit ${budget}); ${messages.length - kept.length} message(s) dropped` +
+          (after > budget ? " - still over the limit: the system prompt and current turn alone exceed it" : "")
+      );
+      return kept;
+    }
+
+    /** Groq vision models accept at most 3 images per request; extra image parts are dropped (text is kept). */
+    const GROQ_MAX_IMAGES = 3;
+    function capImages(messages, max) {
+      let seen = 0;
+      return messages.map((m) => {
+        if (!Array.isArray(m.content)) return m;
+        const content = m.content.filter((part) => part?.type !== "image_url" || ++seen <= max);
+        return content.length === m.content.length ? m : { ...m, content };
+      });
+    }
+
     function preparePayload(config, messages, sampling, maxTokens) {
+      if (config.provider === "gemini") messages = fitToInputBudget(messages, geminiMaxInputTokens());
+      if (config.provider === "groq") messages = capImages(messages, GROQ_MAX_IMAGES);
       const payload = {
         model: config.model,
         messages,
@@ -767,6 +952,10 @@
       GEMINI_CONFIG,
       getActiveProviderName,
       getPrimaryConfig,
+      listProviders,
+      selectModel,
       formatMessagesForClaude,
+      fitToInputBudget,
+      estimateTokens,
       forwardChatCompletion
     };

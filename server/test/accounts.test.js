@@ -363,3 +363,21 @@ test("a seller sees only the buyers of their own listings, each with a status an
   assert.equal((await sessions.getInsight(serious.id)).data.likelihood, 40);
   assert.equal(await sessions.getInsight("nope"), null);
 });
+
+test("deleting a listing removes it, its photos and its folder, and keeps the chats that were about it", async () => {
+  const id = randomUUID();
+  await store.createJob(id);
+  await store.saveImage(id, 1, Buffer.from("jpg"));
+  await store.save(id, { status: "ready", category: null, images: [] });
+  const sess = (await query("INSERT INTO chat_sessions (listing_id) VALUES ($1) RETURNING id", [id])).rows[0].id;
+  const dir = (await import("node:path")).join((await import("../src/config.js")).config.uploadsDir, id);
+  assert.ok((await import("node:fs")).existsSync(dir));
+
+  assert.equal(await store.remove(id), true);
+  assert.equal(await store.get(id), null);
+  assert.equal((await query("SELECT count(*)::int AS n FROM listing_images WHERE listing_id = $1", [id])).rows[0].n, 0);
+  assert.ok(!(await import("node:fs")).existsSync(dir), "the photo folder is gone");
+  assert.equal((await query("SELECT listing_id FROM chat_sessions WHERE id = $1", [sess])).rows[0].listing_id, null, "the chat stays");
+  assert.equal(await store.remove(id), false, "already gone");
+  assert.equal(await store.remove("not-a-uuid"), false);
+});

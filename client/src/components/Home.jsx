@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
-import { CATEGORIES, categoryMeta } from "../lib.js";
+import { CATEGORIES, categoryMeta, inr, photoUrl, timeAgo } from "../lib.js";
 import { Avatar, ChatRow } from "./ChatRow.jsx";
 import Icon from "./Icon.jsx";
 
@@ -11,15 +11,22 @@ const greeting = () => {
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-/** After signing in: what needs doing today, then the two doors, My listings and My chats, each with a look at what is behind it. */
+/**
+ * After signing in: what needs doing today, then two sides of the same account. Buying (browse what others sell, my chats with
+ * sellers) and Selling (my listings, the buyers who asked about them), each door with a look at what is behind it.
+ */
 export default function Home({ user }) {
   const [listings, setListings] = useState(null);
-  const [chats, setChats] = useState(null);
+  const [chats, setChats] = useState(null); // buyers of my listings
+  const [market, setMarket] = useState(null); // what others are selling
+  const [mine, setMine] = useState(null); // my chats as a buyer
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     api.listings().then(setListings).catch(() => setFailed(true));
     api.chats().then(setChats).catch(() => setFailed(true));
+    api.market().then(setMarket).catch(() => setFailed(true));
+    api.myChats().then(setMine).catch(() => setFailed(true));
   }, []);
 
   const first = user.name.split(" ")[0];
@@ -39,30 +46,99 @@ export default function Home({ user }) {
     return CATEGORIES.filter(([id]) => n.has(id)).map(([id, label, icon]) => ({ id, label, icon, n: n.get(id) }));
   }, [listings]);
   const covers = (listings ?? []).filter((l) => l.cover).slice(0, 6);
+  const fresh = (market ?? []).slice(0, 4);
+
+  const loaded = chats !== null && listings !== null && mine !== null;
+  const summary = !loaded
+    ? "Loading your day…"
+    : [
+        ready > 0 ? `${plural(ready, "buyer looks", "buyers look")} likely to buy your items.` : chats.length ? `${plural(chats.length, "buyer is", "buyers are")} talking to your listings.` : listings.length ? `${plural(listings.length, "item", "items")} for sale, no buyers yet.` : "",
+        mine.length ? `You're talking to ${plural(new Set(mine.map((c) => c.seller)).size, "seller", "sellers")} about ${plural(mine.length, "item", "items")}.` : market?.length ? `${plural(market.length, "item", "items")} from other sellers to look at.` : "",
+      ].filter(Boolean).join(" ") || "Browse what others are selling, or upload photos of something you want to sell.";
 
   return (
     <div className="page wide">
       <section className="welcome">
         <div>
           <h1>{greeting()}, {first}</h1>
-          <p>
-            {chats === null || listings === null
-              ? "Loading your day…"
-              : listings.length === 0
-                ? "Upload photos of something you want to sell to get started."
-                : chats.length === 0
-                  ? `You have ${plural(listings.length, "item", "items")} for sale. No buyers yet; they'll show up here as they ask.`
-                  : ready > 0
-                    ? `${plural(ready, "buyer looks", "buyers look")} likely to buy. ${attention.length ? "Start with the ones below." : ""}`
-                    : `${plural(chats.length, "buyer is", "buyers are")} talking to your listings.`}
-          </p>
+          <p>{summary}</p>
         </div>
         <div className="welcome-actions">
+          <a className="btn" href="#/browse"><Icon name="search" size={16} /> Browse items</a>
           <a className="btn primary" href="#/listings/new"><Icon name="plus" size={16} /> New listing</a>
         </div>
       </section>
       {failed && <div className="alert bad" role="alert">Some of this could not be loaded. Refresh the page to try again.</div>}
 
+      {attention.length > 0 && (
+        <section className="attention" aria-labelledby="att">
+          <div className="section-head">
+            <h2 id="att">Needs your attention</h2>
+            <a href="#/buyers">All buyers <Icon name="chevronRight" size={14} /></a>
+          </div>
+          <ul className="crows attention-rows">
+            {attention.map((b) => <ChatRow key={b.id} buyer={b} />)}
+          </ul>
+        </section>
+      )}
+
+      <section className="home-side" aria-labelledby="buying">
+        <h2 className="home-side-title" id="buying">Buying</h2>
+        <div className="home-cards">
+          <a className="home-card" href="#/browse">
+            <div className="home-card-top">
+              <span className="home-icon"><Icon name="search" size={20} /></span>
+              <div>
+                <h2>Browse</h2>
+                <p className="muted small">{market === null ? "Loading…" : `${plural(market.length, "item", "items")} from other sellers`}</p>
+              </div>
+              <Icon name="chevronRight" size={18} className="home-go" />
+            </div>
+            {market?.length === 0 ? (
+              <p className="home-text">Nothing listed by others yet. Items other people put up for sale will appear here.</p>
+            ) : (
+              <ul className="home-fresh" aria-label="New on the marketplace">
+                {fresh.map((x) => (
+                  <li key={x.id}>
+                    <span className="fresh-img">{x.cover && <img src={photoUrl(x.id, x.cover)} alt="" loading="lazy" />}</span>
+                    <span className="fresh-title">{x.title}</span>
+                    <span className="fresh-price">{inr(x.price)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </a>
+
+          <a className="home-card" href="#/chats">
+            <div className="home-card-top">
+              <span className="home-icon"><Icon name="message" size={20} /></span>
+              <div>
+                <h2>My chats</h2>
+                <p className="muted small">{mine === null ? "Loading…" : mine.length ? plural(mine.length, "item", "items") + " you asked about" : "Your conversations with sellers"}</p>
+              </div>
+              <Icon name="chevronRight" size={18} className="home-go" />
+            </div>
+            {mine?.length === 0 ? (
+              <p className="home-text">Open an item and press <strong>Chat with seller</strong> to ask a question or make an offer. Each conversation is listed here with its item.</p>
+            ) : (
+              mine && (
+                <ul className="home-recent" aria-label="Your latest chats">
+                  {mine.slice(0, 3).map((c) => (
+                    <li key={c.id}>
+                      <span className="prow-thumb sm">{c.product.cover ? <img src={photoUrl(c.product.listing_id, c.product.cover)} alt="" loading="lazy" /> : <Icon name="image" size={16} />}</span>
+                      <span className="home-recent-text"><strong>{c.product.title}</strong><span className="muted">{c.last_role === "user" ? "You: " : ""}{c.last_message}</span></span>
+                      <span className="muted small">{timeAgo(c.last_at)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )
+            )}
+          </a>
+        </div>
+      </section>
+
+      <section className="home-side" aria-labelledby="selling">
+        <h2 className="home-side-title" id="selling">Selling</h2>
       <div className="home-cards">
         <a className="home-card" href="#/listings">
           <div className="home-card-top">
@@ -89,17 +165,17 @@ export default function Home({ user }) {
           )}
         </a>
 
-        <a className="home-card" href="#/chats">
+        <a className="home-card" href="#/buyers">
           <div className="home-card-top">
             <span className="home-icon"><Icon name="message" size={20} /></span>
             <div>
-              <h2>My chats</h2>
+              <h2>Interested buyers</h2>
               <p className="muted small">{chats === null ? "Loading…" : plural(chats.length, "buyer", "buyers")}</p>
             </div>
             <Icon name="chevronRight" size={18} className="home-go" />
           </div>
           {chats?.length === 0 ? (
-            <p className="home-text">When a buyer asks about one of your listings, the conversation shows up here.</p>
+            <p className="home-text">When someone asks about one of your listings, the conversation shows up here.</p>
           ) : (
             chats && (
               <>
@@ -127,18 +203,7 @@ export default function Home({ user }) {
           )}
         </a>
       </div>
-
-      {attention.length > 0 && (
-        <section className="attention" aria-labelledby="att">
-          <div className="section-head">
-            <h2 id="att">Needs your attention</h2>
-            <a href="#/chats">All chats <Icon name="chevronRight" size={14} /></a>
-          </div>
-          <ul className="crows attention-rows">
-            {attention.map((b) => <ChatRow key={b.id} buyer={b} />)}
-          </ul>
-        </section>
-      )}
+      </section>
     </div>
   );
 }

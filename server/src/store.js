@@ -138,6 +138,18 @@ export async function list({ userId = null } = {}) {
   }));
 }
 
+/**
+ * Deletes a listing, its photo rows (cascade) and its photo folder. Chats about it are kept; they just no longer point at it.
+ * Returns false when there is no such listing.
+ */
+export async function remove(id) {
+  if (!ID.test(id ?? "")) return false;
+  const { rowCount } = await query("DELETE FROM listings WHERE id = $1", [id]);
+  if (!rowCount) return false;
+  await fs.promises.rm(path.join(config.uploadsDir, id), { recursive: true, force: true }).catch((e) => console.error(`[${id}] could not remove photos:`, e));
+  return true;
+}
+
 /** Full records of every finished listing: what the sales agent may sell. */
 export async function listReady() {
   const { rows } = await query("SELECT data FROM listings WHERE status = 'ready' ORDER BY created_at");

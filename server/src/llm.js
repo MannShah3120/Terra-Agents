@@ -17,6 +17,10 @@ export function activeModel() {
   return `${c.name}:${c.model}`;
 }
 
+/** Providers with their selectable models, and switching the running server to one (see provider.js). */
+export const listProviders = () => provider.listProviders();
+export const selectModel = (providerName, model) => provider.selectModel(providerName, model);
+
 export function createCaller(run) {
   return async function callJson({ step, system, content, schema, maxTokens, profile = "structured", history = [] }) {
     if (config.mock) return mockCall(schema);

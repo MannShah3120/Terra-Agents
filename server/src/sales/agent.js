@@ -27,7 +27,7 @@ export function createSalesAgent({ call = callJson } = {}) {
    * With `listingId` the chat is about that uploaded product: it is linked to it (chat_sessions.listing_id) and is the
    * product under discussion from the first message. Returns null for an unknown pack and throws 404 for an unknown listing.
    */
-  async function start(packId, { listingId = null, source = "all" } = {}) {
+  async function start(packId, { listingId = null, source = "all", buyerId = null } = {}) {
     if (!SOURCES.includes(source)) throw httpError(400, "Unknown product source. Use demo or live.");
     if (listingId) source = "live"; // an uploaded product is a live one
     const pack = await getProductPack(packId, { source });
@@ -39,7 +39,7 @@ export function createSalesAgent({ call = callJson } = {}) {
       focus = pack.products.find((p) => p.listing_id === listingId);
       if (!focus) throw httpError(404, "That uploaded product is not available in this product pack.");
     }
-    const session = await sessions.createSession(packId, opening, { listingId: focus?.listing_id ?? null, focus: focus ? [focus.id] : [], source });
+    const session = await sessions.createSession(packId, opening, { listingId: focus?.listing_id ?? null, focus: focus ? [focus.id] : [], source, buyerId });
     if (focus) await sessions.save(session, { products: [track(focus, null)] });
     return { session, opening, pack };
   }

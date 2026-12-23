@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 
+/** A listing photo as buyers see it: the open uploads folder (the seller-only route is for the seller's own pages). */
+export const photoUrl = (id, file) => `/api/uploads/${id}/${file}`;
+
 export const inr = (n) => (n == null || n === "" ? "" : `₹${Math.round(Number(n)).toLocaleString("en-IN")}`);
 
 /** "just now", "5 min ago", "3 h ago", "yesterday", "4 days ago", then the date. */

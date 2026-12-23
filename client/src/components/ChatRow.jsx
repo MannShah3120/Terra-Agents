@@ -35,7 +35,7 @@ export function ChatRow({ buyer, selected = false, showProduct = true }) {
       <Avatar buyer={buyer} />
       <div className="crow-body">
         <div className="crow-top">
-          <a className="crow-name" href={`#/chats/${buyer.id}`} aria-current={selected ? "true" : undefined}>{name}</a>
+          <a className="crow-name" href={`#/buyers/${buyer.id}`} aria-current={selected ? "true" : undefined}>{name}</a>
           <time className="crow-time" dateTime={buyer.last_customer_at ?? buyer.updated_at}>{timeAgo(buyer.last_customer_at ?? buyer.updated_at)}</time>
         </div>
         {showProduct && buyer.product && (
@@ -47,7 +47,7 @@ export function ChatRow({ buyer, selected = false, showProduct = true }) {
         <p className="crow-snippet">{buyer.last_customer_message}</p>
         <div className="crow-bottom">
           <StatusChip assessment={buyer.assessment} compact />
-          <a className="ai-btn" href={`#/chats/${buyer.id}/ai`} aria-label={`AI summary of the chat with ${name}`}>
+          <a className="ai-btn" href={`#/buyers/${buyer.id}/ai`} aria-label={`AI summary of the chat with ${name}`}>
             <Icon name="sparkles" size={13} />
             <span aria-hidden="true">AI</span>
           </a>

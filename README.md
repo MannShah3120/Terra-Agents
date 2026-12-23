@@ -30,24 +30,36 @@ Three containers: `db` (Postgres 16), `web` (nginx serving the built React app a
 (the API, not published to the host). Listings, chats and photo paths live in Postgres (`terra-db` volume); the photo
 files live in the `terra-data` volume at `/data/uploads`.
 
-## Seller accounts, listings and buyers
+## Accounts: selling and buying
 
-Sellers sign up with name, email and password (`server/src/auth.js`: scrypt-hashed passwords, a random session token in an
+One account does both. The top bar has two groups: **Buy** (Browse, My chats) and **Sell** (My listings, Buyers).
+
+Sign-up is with name, email and password (`server/src/auth.js`: scrypt-hashed passwords, a random session token in an
 HttpOnly cookie, only its hash stored). Every listing belongs to the seller who uploaded it, and listing / buyer endpoints answer
-404 for anyone else's. Buyers have no account: `/api/chat` and `/api/product-packs` stay open.
+404 for anyone else's. `/api/chat` and `/api/product-packs` stay open to people without an account.
 The first account created takes over any listings that existed before accounts (they have no owner).
 
-After signing in the home page has two cards:
+### Selling
 
 - **My listings**: one card per product, led by its best photo (`server/src/cover.js` ranks photos by what they show). A listing has two tabs,
   *Description* and *Interested buyers* (`#/listings/<id>/buyers`); *Price & details* opens the editor for the asking / lowest price and confirming details.
-- **My chats**: every buyer across all listings. Each buyer card has a status and a buying chance (green 65%+, yellow 35-64%, red below 35%).
+- **Buyers** (`#/buyers`): every buyer across all listings. Each buyer card has a status and a buying chance (green 65%+, yellow 35-64%, red below 35%).
   The number is an instant estimate from chat signals (`assess()` in `server/src/sales/leads.js`: agreed price, offers, contact details, how recently they wrote).
   An agreed price only counts while the buyer holds to it: the chat model reports each message's `buyer_stance`, and a buyer who asks for less after agreeing, or says they are out, is no longer shown as "Deal agreed".
   The small **AI** button reads the whole chat with the model and shows a summary, what the buyer wants, concerns, next steps and its own status and percentage;
   that reading is saved (`chat_insights`) and used on the card from then on. The seller's lowest price is never sent to the model.
 
 A seller's own "Try the buyer chat" sessions are marked as previews and do not count as buyers.
+
+### Buying
+
+- **Browse** (`#/browse`, `server/src/market.js`): the finished, confirmed listings of *other* sellers, grouped by type (cars, two-wheelers, electronics, furniture) with search.
+  Your own listings are never shown. A product page (`#/browse/<id>`) has the photos, description, condition, details and the seller; what a buyer sees is whitelisted field by field,
+  so the seller's lowest price and private fields (e.g. a number plate) never leave the server.
+- **Chat with seller** starts the sales chat about that product (`POST /api/market/<id>/chat`); the reply comes from the seller's sales assistant, which holds the seller's price rules.
+  One chat per buyer and product: pressing it again goes back to the same conversation. A chat started this way is private to its buyer (`chat_sessions.buyer_id`; anyone else gets 404),
+  and the seller sees that buyer by account name under *Buyers*. Nobody can chat to buy their own listing.
+- **My chats** (`#/chats`): the buyer's own chats, one per product, with the product's photo, price and the last message. Just the conversation: no summary, status or score (those are the seller's view).
 
 ## Pipeline (server/src/pipeline.js)
 
@@ -74,6 +86,22 @@ while its certificate is expired; the app logs a warning). Gemini, Groq and Clau
 
 Fortifai is called with `temperature` 0.1 and `presence_penalty` 0 for every profile (override with `FORTIFAI_TEMPERATURE` /
 `FORTIFAI_PRESENCE_PENALTY`); `top_p` 0.8 and `top_k` 20 are unchanged. Other providers keep their own sampling.
+
+### Choosing the model
+
+Signed-in users get a model picker in the top bar (`GET` / `PUT /api/llm`) listing the three providers and the models
+each offers; providers without an API key on the server are greyed out. Switching applies to the running server for
+everyone and resets to `.env` on restart; `LLM_SWITCHING=off` makes it read-only.
+
+| Provider | Models offered | Key |
+|---|---|---|
+| Gemini | `gemini-3.5-flash-lite` (default), `gemini-3.5-flash` | `GEMINI_API_KEY` |
+| Fortifai | `Qwen/Qwen3.6-35B-A3B-FP8` | `FORTIFAI_BEARER_TOKEN` |
+| Claude | `claude-sonnet-5-5` (default), `claude-haiku-5-5`, `claude-opus-5-5`, `claude-fable-5-2` | `ANTHROPIC_API_KEY` |
+
+The model set in `.env` (`GEMINI_MODEL`, `CLAUDE_MODEL`, ...) is always offered, and `GEMINI_MODELS`, `FORTIFAI_MODELS`,
+`CLAUDE_MODELS` (comma separated) add more. Groq stays the automatic fallback and is not in the picker. Claude receives
+photos as image blocks, so the photo steps work with it too.
 
 Note: Groq's free tier caps at about 8k tokens/minute, which is too small for multi-photo extraction, so as a fallback it can fail with 413.
 

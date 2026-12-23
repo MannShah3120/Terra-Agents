@@ -130,7 +130,7 @@ export function orderedPhotos(l, max = 12) {
     return i >= 0 ? i : 500; // other shots sit between the known ones and the paperwork
   };
   const sorted = l.category?.id === "car" ? photos.map((im, i) => [im, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([im]) => im) : photos;
-  return sorted.slice(0, max).map((im) => im.url ?? `/api/listings/${l.id}/images/${im.file}`);
+  return sorted.slice(0, max).map((im) => im.url ?? `/api/uploads/${l.id}/${im.file}`);
 }
 
 /** A confirmed listing from the photo flow, as a product. Private fields (e.g. number plate) are left out. */
@@ -169,15 +169,15 @@ export function listingToProduct(l, defaults = {}) {
   );
 }
 
+/** Whether a finished listing may be sold: vehicles need the seller to have confirmed the compulsory details first. */
+export function isConfirmed(l) {
+  if (!l.category) return false;
+  const needsConfirm = sellerFields(getPack(l.category.id)).length > 0;
+  return !needsConfirm || l.details_confirmed === true;
+}
+
 async function confirmedListings() {
-  const out = [];
-  for (const l of await store.listReady()) {
-    if (!l.category) continue;
-    const needsConfirm = sellerFields(getPack(l.category.id)).length > 0; // vehicles: the seller must have confirmed the compulsory details
-    if (needsConfirm && l.details_confirmed !== true) continue;
-    out.push(l);
-  }
-  return out;
+  return (await store.listReady()).filter(isConfirmed);
 }
 
 /** The pack ready for the agent: static products plus (optionally) the confirmed listings. */

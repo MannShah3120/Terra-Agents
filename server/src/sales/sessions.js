@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { pickCover } from "../cover.js";
 import { query, transaction } from "../db.js";
+import { parsePrice } from "../pricing.js";
 import { assess, effectiveAssessment } from "./leads.js";
 
 /**
@@ -15,12 +16,13 @@ import { assess, effectiveAssessment } from "./leads.js";
 
 const ID = /^[0-9a-f-]{36}$/;
 
-export async function createSession(packId, opening, { listingId = null, focus = [], source = "all" } = {}) {
+export async function createSession(packId, opening, { listingId = null, focus = [], source = "all", buyerId = null } = {}) {
   const now = new Date().toISOString();
   const session = {
     id: randomUUID(),
     pack_id: packId,
     listing_id: listingId,
+    buyer_id: buyerId, // the signed-in buyer who started it from the marketplace (set once, never changed)
     created_at: now,
     updated_at: now,
     messages: opening ? [{ role: "assistant", content: opening, at: now }] : [],
@@ -45,7 +47,7 @@ export async function createSession(packId, opening, { listingId = null, focus =
 export async function getSession(id) {
   if (!ID.test(id ?? "")) return null;
   const { rows } = await query(
-    "SELECT id, pack_id, listing_id, state, created_at, updated_at FROM chat_sessions WHERE id = $1",
+    "SELECT id, pack_id, listing_id, buyer_id, state, created_at, updated_at FROM chat_sessions WHERE id = $1",
     [id],
   );
   const r = rows[0];
@@ -55,6 +57,7 @@ export async function getSession(id) {
     id: r.id,
     pack_id: r.pack_id,
     listing_id: r.listing_id,
+    buyer_id: r.buyer_id,
     created_at: r.created_at.toISOString(),
     updated_at: r.updated_at.toISOString(),
     messages: msgs.rows.map((m) => ({
@@ -78,13 +81,13 @@ export async function save(session, { products = [] } = {}) {
     const listingId = session.listing_id ?? products.find((p) => p.listing_id)?.listing_id ?? null;
     session.listing_id = listingId;
     await db.query(
-      `INSERT INTO chat_sessions (id, pack_id, listing_id, language, script, stage, handoff, lead_name, lead_phone, lead_visit_time, lead_budget, state, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      `INSERT INTO chat_sessions (id, pack_id, listing_id, language, script, stage, handoff, lead_name, lead_phone, lead_visit_time, lead_budget, state, created_at, buyer_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        ON CONFLICT (id) DO UPDATE SET
          listing_id = EXCLUDED.listing_id, language = EXCLUDED.language, script = EXCLUDED.script, stage = EXCLUDED.stage, handoff = EXCLUDED.handoff,
          lead_name = EXCLUDED.lead_name, lead_phone = EXCLUDED.lead_phone, lead_visit_time = EXCLUDED.lead_visit_time,
          lead_budget = EXCLUDED.lead_budget, state = EXCLUDED.state, updated_at = now()`,
-      [session.id, session.pack_id, listingId, s.language, s.script, s.stage, !!s.handoff, s.lead.name ?? "", s.lead.phone ?? "", s.lead.visit_time ?? "", s.lead.budget ?? null, JSON.stringify(s), session.created_at],
+      [session.id, session.pack_id, listingId, s.language, s.script, s.stage, !!s.handoff, s.lead.name ?? "", s.lead.phone ?? "", s.lead.visit_time ?? "", s.lead.budget ?? null, JSON.stringify(s), session.created_at, session.buyer_id ?? null],
     );
 
     const { rows } = await db.query("SELECT count(*)::int AS n FROM chat_messages WHERE session_id = $1", [session.id]);
@@ -177,9 +180,10 @@ export async function listBuyers({ userId, listingId = null, sessionId = null, n
             (SELECT count(*)::int FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user') AS user_messages,
             (SELECT left(content, 160) FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user' ORDER BY seq DESC LIMIT 1) AS last_customer_message,
             (SELECT max(created_at) FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user') AS last_customer_at,
-            i.data AS insight_data, i.message_count AS insight_messages
+            i.data AS insight_data, i.message_count AS insight_messages, bu.name AS account_name
        FROM chat_sessions c
        LEFT JOIN chat_insights i ON i.session_id = c.id
+       LEFT JOIN users bu ON bu.id = c.buyer_id
       WHERE ($3::uuid IS NULL OR c.id = $3)
         AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user')
         AND NOT COALESCE((c.state->>'preview')::boolean, false) -- the seller trying their own listing
@@ -229,7 +233,8 @@ export async function listBuyers({ userId, listingId = null, sessionId = null, n
       language: r.language,
       stage: r.stage,
       handoff: r.handoff,
-      lead: { name: lead.name ?? "", phone: lead.phone ?? "", visit_time: lead.visit_time ?? "", budget: lead.budget ?? null },
+      // the name the buyer gave in the chat, else the name on their account (the score above only counts what they said)
+      lead: { name: lead.name || r.account_name || "", phone: lead.phone ?? "", visit_time: lead.visit_time ?? "", budget: lead.budget ?? null },
       requirements: state.requirements ?? {},
       seller_alerts: Object.values(state.seller_alerts ?? {}),
       last_customer_message: r.last_customer_message,
@@ -238,6 +243,82 @@ export async function listBuyers({ userId, listingId = null, sessionId = null, n
       estimate, // the instant estimate, kept beside the AI's so the detail view can show both
     };
   });
+}
+
+// ---- the buyer's view of their own chats ---------------------------------------------------------------------------------
+
+/** Who started this chat from the marketplace: a user id, null for an open (anonymous) chat, undefined if there is no such chat. */
+export async function buyerOf(sessionId) {
+  if (!ID.test(sessionId ?? "")) return undefined;
+  const { rows } = await query("SELECT buyer_id FROM chat_sessions WHERE id = $1", [sessionId]);
+  return rows[0] ? rows[0].buyer_id : undefined;
+}
+
+/** The chat this buyer already has about a listing (the newest), so "Chat with seller" resumes instead of starting over. */
+export async function findBuyerChat({ buyerId, listingId }) {
+  if (!ID.test(listingId ?? "")) return null;
+  const { rows } = await query(
+    `SELECT id FROM chat_sessions WHERE buyer_id = $1 AND listing_id = $2 AND NOT COALESCE((state->>'preview')::boolean, false) ORDER BY updated_at DESC LIMIT 1`,
+    [buyerId, listingId],
+  );
+  return rows[0]?.id ?? null;
+}
+
+/**
+ * The chats this person has started as a buyer, one per product, newest first. Nothing about how likely they are to buy:
+ * that is the seller's view. A chat in which the buyer has not written yet is left out of the list (but can still be opened by id).
+ */
+export async function listMine({ userId, sessionId = null }) {
+  if (sessionId && !ID.test(sessionId)) return [];
+  const { rows } = await query(
+    `SELECT c.id, c.listing_id, c.created_at, c.updated_at, c.message_count, c.state,
+            (SELECT count(*)::int FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user') AS user_messages,
+            (SELECT left(content, 160) FROM chat_messages m WHERE m.session_id = c.id ORDER BY seq DESC LIMIT 1) AS last_message,
+            (SELECT role FROM chat_messages m WHERE m.session_id = c.id ORDER BY seq DESC LIMIT 1) AS last_role,
+            (SELECT created_at FROM chat_messages m WHERE m.session_id = c.id ORDER BY seq DESC LIMIT 1) AS last_at,
+            l.title, l.status AS listing_status, l.category_id, l.category_label, l.city, l.sale_price, l.asking_price, l.data->'images' AS images, l.user_id AS seller_id, u.name AS seller_name
+       FROM chat_sessions c
+       JOIN listings l ON l.id = c.listing_id
+       LEFT JOIN users u ON u.id = l.user_id
+      WHERE c.buyer_id = $1 AND ($2::uuid IS NULL OR c.id = $2)
+        AND NOT COALESCE((c.state->>'preview')::boolean, false)
+        AND ($2::uuid IS NOT NULL OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id = c.id AND m.role = 'user'))
+      ORDER BY COALESCE((SELECT max(created_at) FROM chat_messages m WHERE m.session_id = c.id), c.updated_at) DESC`,
+    [userId, sessionId],
+  );
+  return rows.map((r) => {
+    const productId = productIdOf(r.listing_id);
+    const state = r.state ?? {};
+    return {
+      id: r.id,
+      product: {
+        listing_id: r.listing_id,
+        title: r.title,
+        price: r.sale_price ?? parsePrice(r.asking_price),
+        cover: pickCover(r.images),
+        category: r.category_id,
+        category_label: r.category_label,
+        city: r.city,
+        // what was settled in the chat (the buyer was told this price themselves); never the seller's lowest price
+        agreed_price: state.withdrawn?.[productId] ? null : (state.agreed?.[productId] ?? null),
+        available: r.listing_status === "ready",
+      },
+      seller: sellerLabel(r.seller_name),
+      created_at: r.created_at.toISOString(),
+      messages: r.message_count,
+      user_messages: r.user_messages,
+      last_message: r.last_message,
+      last_role: r.last_role,
+      last_at: (r.last_at ?? r.updated_at).toISOString(),
+    };
+  });
+}
+
+/** "Mira Shah" -> "Mira S.": enough to tell sellers apart without putting a full name on a public page. */
+export function sellerLabel(name) {
+  const w = String(name ?? "").trim().split(/\s+/).filter(Boolean);
+  if (!w.length) return "Seller";
+  return w.length > 1 ? `${w[0]} ${w[w.length - 1][0].toUpperCase()}.` : w[0];
 }
 
 export async function getInsight(sessionId) {

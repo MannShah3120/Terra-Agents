@@ -7,7 +7,8 @@ import { authRouter, currentUser, requireUser } from "./auth.js";
 import { config } from "./config.js";
 import { pickCover } from "./cover.js";
 import { migrate } from "./db.js";
-import { activeModel } from "./llm.js";
+import { buyerChatGuard, marketRouter, myChatsRouter } from "./market.js";
+import { activeModel, listProviders, selectModel } from "./llm.js";
 import { getPack, listCategories, loadPacks } from "./packs.js";
 import { startConfirm, runPipeline } from "./pipeline.js";
 import { effectiveFloor, suggestedAsking, validateSalePrice } from "./salePrice.js";
@@ -40,10 +41,29 @@ const upload = multer({
 app.get("/api/health", (_req, res) => res.json({ ok: true, mock: config.mock, model: activeModel() }));
 app.get("/api/categories", (_req, res) => res.json(listCategories()));
 
+// The model picker: which providers (Gemini, Fortifai, Claude) and models are available, and which is in use.
+// Picking one switches the running server for everyone until it restarts; LLM_SWITCHING=off turns the picker read-only.
+const llmState = () => ({ switching: (process.env.LLM_SWITCHING || "").toLowerCase() !== "off", active: activeModel(), providers: listProviders() });
+app.get("/api/llm", requireUser, (_req, res) => res.json(llmState()));
+app.put("/api/llm", requireUser, (req, res) => {
+  if (!llmState().switching) return res.status(403).json({ error: "Changing the model is switched off on this server." });
+  try {
+    selectModel(req.body?.provider, req.body?.model);
+  } catch (e) {
+    return res.status(400).json({ error: e.message });
+  }
+  res.json(llmState());
+});
+
 // Express 4 does not catch rejected promises; this passes them to the error handler.
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 app.use("/api/auth", authRouter());
+
+// ---- Buyer side of an account: browse other sellers' listings, chat with them, and my own chats -------------------------
+app.use("/api/market", marketRouter());
+app.use("/api/my/chats", myChatsRouter());
+app.use("/api/chat/:id", buyerChatGuard); // a chat started from the marketplace is private to its buyer
 
 // ---- Seller side: everything about listings and buyers needs a signed-in seller, and only their own ---------------------
 // (the buyer's side, /api/chat and /api/product-packs below, stays open: buyers have no account)
@@ -100,6 +120,14 @@ app.put("/api/listings/:id/sale-price", wrap(async (req, res) => {
 
   await store.save(l.id, { ...l, sale });
   res.json({ sale, lowest_price: effectiveFloor(sale.asking_price, sale) });
+}));
+
+// Removes the listing and its photos. Not while the photos are still being read: the pipeline would save it again.
+app.delete("/api/listings/:id", wrap(async (req, res) => {
+  const l = await store.get(req.params.id);
+  if (l?.status === "processing") return res.status(409).json({ error: "This listing is still being processed. Try again in a moment." });
+  if (!(await store.remove(req.params.id))) return res.status(404).json({ error: "Not found" });
+  res.status(204).end();
 }));
 
 app.get("/api/listings/:id/images/:file", wrap(async (req, res) => {

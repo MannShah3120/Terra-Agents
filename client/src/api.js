@@ -16,6 +16,8 @@ const send = (method, url, body) =>
 
 export const api = {
   health: () => fetch("/api/health").then(json),
+  llm: () => fetch("/api/llm").then(json),
+  setLlm: (provider, model) => send("PUT", "/api/llm", { provider, model }),
 
   // accounts
   me: () => fetch("/api/auth/me").then(json),
@@ -30,6 +32,7 @@ export const api = {
   imageUrl: (id, file) => `/api/listings/${id}/images/${file}`,
   confirmDetails: (id, details) => send("PUT", `/api/listings/${id}/details`, { details }),
   setSalePrice: (id, body) => send("PUT", `/api/listings/${id}/sale-price`, body),
+  deleteListing: (id) => send("DELETE", `/api/listings/${id}`),
   create: (formData) => fetch("/api/listings", { method: "POST", body: formData }).then(json),
 
   // seller: buyers
@@ -38,7 +41,14 @@ export const api = {
   buyerChat: (id) => fetch(`/api/chats/${id}`).then(json),
   chatInsight: (id, refresh = false) => send("POST", `/api/chats/${id}/insight`, { refresh }),
 
-  // buyer chat (open: buyers have no account)
+  // buyer: browse other sellers' listings, chat with the seller, my own chats
+  market: () => fetch("/api/market").then(json),
+  product: (id) => fetch(`/api/market/${id}`).then(json),
+  marketChat: (id) => send("POST", `/api/market/${id}/chat`),
+  myChats: () => fetch("/api/my/chats").then(json),
+  myChat: (id) => fetch(`/api/my/chats/${id}`).then(json),
+
+  // the chat itself (also open to anonymous buyers)
   productPacks: () => fetch("/api/product-packs").then(json),
   chatStart: (pack_id, listing_id, source, preview = false) => send("POST", "/api/chat", { pack_id, ...(listing_id ? { listing_id } : {}), ...(source ? { source } : {}), ...(preview ? { preview: true } : {}) }),
   chatGet: (id) => fetch(`/api/chat/${id}`).then(json),
